@@ -536,3 +536,58 @@ private func criarPasta(para oa: Any?) throws -> Conta {
                                    attributes: [.posixPermissions: 0o600])
     return Conta(servico: .claude, chave: chave, nome: nome, dir: dir)
 }
+
+// MARK: - Statusline: o uso da conta em uso, de graça
+//
+// A cada mensagem o Claude Code manda para a statusline um JSON com "rate_limits" (5h e semana)
+// da conta em uso. O app lê esse JSON de um arquivo, sem pedir nada à Anthropic.
+// Fontes: o script do próprio app (instalado pelo botão) ou o do TokenBar, se existir.
+
+let ARQ_STATUSLINE = RAIZ_TESTE.map { $0 + "/ContasIA/statusline.json" } ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    .appendingPathComponent("ContasIA/statusline.json").path
+let FONTES_STATUSLINE = [ARQ_STATUSLINE, (RAIZ_TESTE ?? HOME) + "/.tokenbar/claude.json"]
+
+struct LeituraStatusline {
+    let janelas: [Janela]
+    let em: Date
+}
+
+/// A leitura mais recente da statusline, se houver.
+func lerStatusline() -> LeituraStatusline? {
+    var melhor: LeituraStatusline?
+    for p in FONTES_STATUSLINE {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: p), let em = attrs[.modificationDate] as? Date,
+              let d = FileManager.default.contents(atPath: p),
+              let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let rl = j["rate_limits"] as? [String: Any] else { continue }
+        var js: [Janela] = []
+        for (k, id, rot, dur) in [("five_hour", "session", "5 horas", 18_000.0), ("seven_day", "weekly_all", "Semana", 604_800.0)] {
+            guard let w = rl[k] as? [String: Any], let p = (w["used_percentage"] as? NSNumber)?.doubleValue else { continue }
+            js.append(Janela(id: id, rotulo: rot, pct: p,
+                             resetsAt: (w["resets_at"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }, duracao: dur))
+        }
+        if js.count == 2, em > (melhor?.em ?? .distantPast) { melhor = LeituraStatusline(janelas: js, em: em) }
+    }
+    return melhor
+}
+
+/// Liga a statusline do app: um script que guarda o JSON e repassa para a statusline que já existia (se houver).
+func instalarStatusline() throws {
+    let cfg = (RAIZ_TESTE ?? HOME) + "/.claude/settings.json"
+    var j = (FileManager.default.contents(atPath: cfg).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) ?? [:]
+    let anterior = (j["statusLine"] as? [String: Any])?["command"] as? String
+    let pasta = (ARQ_STATUSLINE as NSString).deletingLastPathComponent
+    let script = pasta + "/statusline.sh"
+    if anterior == script { return }
+    try FileManager.default.createDirectory(atPath: pasta, withIntermediateDirectories: true)
+    var corpo = "#!/bin/zsh\n# Contas IA: guarda o uso que o Claude Code manda e repassa para a statusline anterior.\n"
+    corpo += "entrada=$(cat)\nprint -r -- \"$entrada\" > '\(ARQ_STATUSLINE).tmp' && mv '\(ARQ_STATUSLINE).tmp' '\(ARQ_STATUSLINE)'\n"
+    if let anterior { corpo += "print -r -- \"$entrada\" | \(anterior)\n" }
+    FileManager.default.createFile(atPath: script, contents: Data(corpo.utf8), attributes: [.posixPermissions: 0o755])
+    if FileManager.default.fileExists(atPath: cfg) {
+        try? FileManager.default.removeItem(atPath: pasta + "/settings.json.antes-da-statusline")
+        try? FileManager.default.copyItem(atPath: cfg, toPath: pasta + "/settings.json.antes-da-statusline")
+    }
+    j["statusLine"] = ["type": "command", "command": script]
+    try JSONSerialization.data(withJSONObject: j, options: [.prettyPrinted, .withoutEscapingSlashes]).write(to: URL(fileURLWithPath: cfg), options: .atomic)
+}

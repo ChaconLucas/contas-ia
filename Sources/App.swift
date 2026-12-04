@@ -100,6 +100,11 @@ struct Painel: View {
             }
             .buttonStyle(.plain).background(Cor.cartao, in: Circle()).overlay(Circle().strokeBorder(Cor.borda))
             .help("Ler agora")
+            if !loja.temStatusline && !DEMO {
+                Button { loja.ligarStatusline() } label: { Label("Ler ao vivo pelo Claude Code", systemImage: "bolt.fill") }
+                    .controlSize(.regular)
+                    .help("Liga a statusline do app: a conta em uso passa a ser lida a cada mensagem do Claude Code, sem pedir à Anthropic (que limita essas leituras). A statusline que você já tem continua funcionando.")
+            }
             Menu {
                 ForEach(Servico.allCases) { s in Button("Conta do \(s.nome)") { novaConta = s } }
             } label: {

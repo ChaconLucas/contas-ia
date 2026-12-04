@@ -82,7 +82,8 @@ final class Loja: ObservableObject {
                 c.ativa = sincronizado
                 lista.append(c)
             }
-            for n in ((try? FileManager.default.contentsOfDirectory(atPath: s.pasta)) ?? []).sorted() {
+            // A principal vem sempre primeiro; as outras em ordem alfabética.
+            for n in ((try? FileManager.default.contentsOfDirectory(atPath: s.pasta)) ?? []).sorted(by: { ($0 != "principal", $0) < ($1 != "principal", $1) }) {
                 let dir = s.pasta + "/" + n
                 var isDir: ObjCBool = false
                 guard !n.hasPrefix("."), FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else { continue }
@@ -113,13 +114,17 @@ final class Loja: ObservableObject {
             perfis = perfis.filter { !$0.key.hasPrefix("claude:") }
         }
         carregarContas()
+        aplicarStatusline()
         var fila = 0
         for c in contas where !lendo.contains(c.id) {
             // A Anthropic limita quantas vezes o uso pode ser lido (e o Claude Code também lê).
             // Normal: a cada 3 min; "Atualizar": no máximo 1x por minuto; depois de 429: 3, 6, 12… até 30 min.
             let bloqueios = falhas429[c.id] ?? 0
+            // Claude: a conta em uso vem da statusline (de graça); as paradas não mudam sozinhas,
+            // então a Anthropic só é consultada a cada 30 min (resets, Fable). ChatGPT: a cada 5 min.
+            let normal: TimeInterval = c.servico == .chatgpt ? 295 : (c.ativa && !temStatusline ? 295 : 1795)
             let minimo: TimeInterval = bloqueios > 0 ? min(1800, 180 * pow(2, Double(bloqueios - 1)))
-                : forcar ? (estados[c.id]?.erro != nil ? 30 : 60) : 295
+                : forcar ? (estados[c.id]?.erro != nil ? 30 : 60) : normal
             if let l = lidas[c.id], Date().timeIntervalSince(l) < minimo { continue }
             lendo.insert(c.id)
             lidas[c.id] = Date()
@@ -141,6 +146,13 @@ final class Loja: ObservableObject {
             e.email = p.email
             e.org = p.org
             e.plano = p.plano ?? e.plano
+        }
+        if e.erro?.contains("429") == true, c.ativa, temStatusline, let velho = estados[c.id], !velho.janelas.isEmpty {
+            // A statusline cobre a conta em uso: o 429 da Anthropic não precisa aparecer.
+            estados[c.id] = velho
+            lendo.remove(c.id)
+            jaLidas.insert(c.id)
+            return
         }
         if e.erro != nil, let velho = estados[c.id], !velho.janelas.isEmpty {
             var v = velho
@@ -298,6 +310,34 @@ final class Loja: ObservableObject {
         if let c = contas.first(where: { $0.servico == servico && $0.chave == chave }) { entrar(c) }
     }
 
+    /// Há leitura recente da statusline (o Claude Code mandou o uso nos últimos 30 min)?
+    @Published var temStatusline = false
+    private var trocouEm: Date?
+
+    /// Põe os números da statusline na conta em uso, se forem mais novos que a última leitura.
+    private func aplicarStatusline() {
+        guard let st = lerStatusline() else { temStatusline = false; return }
+        temStatusline = Date().timeIntervalSince(st.em) < 1800
+        // Logo depois de trocar, sessões abertas ainda podem mandar o uso da conta antiga.
+        if let t = trocouEm, st.em < t.addingTimeInterval(90) { return }
+        guard let c = contas.first(where: { $0.servico == .claude && $0.ativa }) else { return }
+        var e = estados[c.id] ?? Estado()
+        guard st.em > (e.lidoEm ?? .distantPast) else { return }
+        let extras = e.janelas.filter { !["session", "weekly_all", "five_hour", "seven_day"].contains($0.id) }
+        e.janelas = st.janelas + extras
+        e.lidoEm = st.em
+        if e.erro?.contains("429") == true { e.erro = nil }
+        e.antigo = false
+        estados[c.id] = e
+        boas[c.id] = e
+        guardar(c, e)
+        avisarLimite(c, e)
+    }
+
+    func ligarStatusline() {
+        do { try instalarStatusline() } catch { erroTroca = "Não consegui ligar a statusline: \(error.localizedDescription)" }
+    }
+
     /// Põe a conta no login padrão: todos os Terminais passam a usar ela (o mesmo que o /login).
     func trocar(para c: Conta) async {
         guard c.servico == .claude, c.extra, !c.ativa, trocando == nil else { return }
@@ -305,6 +345,7 @@ final class Loja: ObservableObject {
         defer { trocando = nil }
         do {
             try await trocarClaude(para: c, contas: contas)
+            trocouEm = Date()
             lidas = [:]
             sincronizado = false
             await ciclo(true)

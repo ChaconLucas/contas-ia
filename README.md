@@ -50,12 +50,13 @@ xattr -dr com.apple.quarantine "/Applications/Contas IA.app"
 - **Trocar a conta em uso (Claude)**: o botão **Trocar** faz o mesmo que o `/login`: o Claude Code de todos os Terminais (e do VS Code) passa a usar aquela conta. Antes, o app guarda o login da conta que estava em uso na pasta dela (na primeira vez, cria `~/.claude-contas/principal`), então voltar é outro clique, sem login. A conta em uso aparece com **Em uso**. Uma cópia do `~/.claude.json` de antes da troca fica em `~/Library/Application Support/ContasIA/`.
   Sessões abertas pegam a conta nova quando o Claude Code relê o login (como depois de um `/login` em outro Terminal).
 - **Abrir o Claude Code / Codex numa conta**: menu **⋯** do cartão. Abre o Terminal já com aquela conta.
-- O uso é lido a cada 5 minutos, uma conta por vez (a contagem até o reset corre ao vivo). A Anthropic limita essas leituras; se ela recusar (429), o app espera mais antes de tentar de novo. O histórico fica em `~/Library/Application Support/ContasIA/`.
+- **Conta em uso, ao vivo e sem limite**: a cada mensagem o Claude Code manda o uso para a statusline. O app lê esse dado (do TokenBar, se você usa, ou da statusline do próprio app: botão **Ler ao vivo pelo Claude Code**, que mantém a statusline que você já tinha). Assim a conta em uso não depende da Anthropic.
+- **Contas paradas**: não mudam sozinhas, então a Anthropic só é consultada a cada 30 min (e logo depois de um reset). ChatGPT: a cada 5 min. A Anthropic limita essas leituras; se ela recusar (429), o app espera mais e mostra a última leitura boa. O histórico fica em `~/Library/Application Support/ContasIA/`.
 - Modo demonstração (dados falsos, para prints): `open -n --env CONTAS_IA_DEMO=1 "/Applications/Contas IA.app"`.
 
 ## Testes
 
-`./Tests/troca.sh` testa a troca de conta (ida, volta e a renovação do login no meio) num ambiente separado, sem tocar no seu login.
+`./Tests/troca.sh` testa a troca de conta (ida, volta e a renovação do login no meio) e `./Tests/statusline.sh` a statusline (sem perder a que você já tinha), num ambiente separado, sem tocar no seu login nem no seu `~/.claude`.
 
 ## Privacidade e avisos
 
