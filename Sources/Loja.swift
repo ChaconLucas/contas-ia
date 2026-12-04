@@ -83,7 +83,7 @@ final class Loja: ObservableObject {
                 lista.append(c)
             }
             // A principal vem sempre primeiro; as outras em ordem alfabética.
-            for n in ((try? FileManager.default.contentsOfDirectory(atPath: s.pasta)) ?? []).sorted(by: { ($0 != "principal", $0) < ($1 != "principal", $1) }) {
+            for n in ((try? FileManager.default.contentsOfDirectory(atPath: s.pasta)) ?? []).sorted(by: { ($0 == "principal" ? 0 : 1, $0) < ($1 == "principal" ? 0 : 1, $1) }) {
                 let dir = s.pasta + "/" + n
                 var isDir: ObjCBool = false
                 guard !n.hasPrefix("."), FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else { continue }
