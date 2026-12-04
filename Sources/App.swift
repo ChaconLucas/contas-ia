@@ -68,6 +68,9 @@ struct Painel: View {
             }
         }
         .background(fundo)
+        .alert("Não deu para trocar", isPresented: Binding(get: { loja.erroTroca != nil }, set: { if !$0 { loja.erroTroca = nil } })) {
+            Button("OK") { loja.erroTroca = nil }
+        } message: { Text(loja.erroTroca ?? "") }
         .sheet(item: $novaConta) { s in NovaConta(servico: s) }
         .sheet(item: $loja.login) { l in TelaLogin(login: l) }
     }
@@ -112,6 +115,7 @@ struct Destaque: View {
     @EnvironmentObject var loja: Loja
     let servico: Servico
     let agora: Date
+    @State private var trocar: Conta?
 
     var body: some View {
         let cor = Cor.de(servico)
@@ -123,7 +127,14 @@ struct Destaque: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("\(servico.nome) · use agora").font(.caption.weight(.semibold)).foregroundStyle(cor).textCase(.uppercase).tracking(0.6)
                 if let m = melhor, let e = loja.estados[m.id] {
-                    Text(m.nome).font(.system(size: 22, weight: .bold, design: .rounded))
+                    HStack(spacing: 10) {
+                        Text(m.nome).font(.system(size: 22, weight: .bold, design: .rounded))
+                        if m.ativa {
+                            Text("em uso").font(.caption.weight(.semibold)).foregroundStyle(cor)
+                        } else if servico == .claude && m.extra {
+                            Button("Trocar para ela") { trocar = m }.controlSize(.small).disabled(loja.trocando != nil)
+                        }
+                    }
                     Text(e.janelas.prefix(2).map { "\(Int(pctAgora($0, agora).rounded()))% \($0.rotulo == "5 horas" ? "das 5h" : "da semana")" }.joined(separator: " · "))
                         .font(.callout).foregroundStyle(.secondary)
                 } else if lidas.isEmpty {
@@ -143,6 +154,14 @@ struct Destaque: View {
         .background(LinearGradient(colors: [cor.opacity(0.16), cor.opacity(0.04)], startPoint: .topLeading, endPoint: .bottomTrailing),
                     in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(cor.opacity(0.28)))
+        .confirmationDialog("Usar a conta \(trocar?.nome ?? "") em todos os Terminais?",
+                            isPresented: Binding(get: { trocar != nil }, set: { if !$0 { trocar = nil } }),
+                            titleVisibility: .visible, presenting: trocar) { c in
+            Button("Trocar para \(c.nome)") { Task { await loja.trocar(para: c) } }
+            Button("Cancelar", role: .cancel) {}
+        } message: { _ in
+            Text("Faz o mesmo que o /login: o Claude Code de todos os Terminais passa a usar esta conta. A atual fica guardada para voltar.")
+        }
     }
 }
 
@@ -235,6 +254,7 @@ struct Cartao: View {
     let agora: Date
     @State private var confirmando = false
     @State private var usando: ResetLimite?
+    @State private var trocando = false
 
     var body: some View {
         let cor = Cor.de(conta.servico)
@@ -264,6 +284,12 @@ struct Cartao: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(esgotada ? Cor.perigo.opacity(0.05) : Cor.cartao, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(esgotada ? Cor.perigo.opacity(0.3) : Cor.borda))
+        .confirmationDialog("Usar a conta \(conta.nome) em todos os Terminais?", isPresented: $trocando, titleVisibility: .visible) {
+            Button("Trocar para \(conta.nome)") { Task { await loja.trocar(para: conta) } }
+            Button("Cancelar", role: .cancel) {}
+        } message: {
+            Text("Faz o mesmo que o /login: o Claude Code de todos os Terminais (e do VS Code) passa a usar esta conta. A conta atual fica guardada aqui para você voltar com um clique.")
+        }
         .confirmationDialog("Sair da conta \(conta.nome) do \(conta.servico.nome) e tirar do app?", isPresented: $confirmando) {
             Button("Sair e remover", role: .destructive) { Task { await loja.remover(conta) } }
         }
@@ -300,6 +326,21 @@ struct Cartao: View {
             }
             .layoutPriority(1)
             Spacer(minLength: 6)
+            if conta.servico == .claude {
+                if conta.ativa {
+                    Text("Em uso").font(.system(size: 11, weight: .bold)).foregroundStyle(.white)
+                        .padding(.horizontal, 9).padding(.vertical, 4)
+                        .background(cor, in: Capsule())
+                        .fixedSize()
+                        .help("É a conta que o Claude Code usa em todos os Terminais agora.")
+                } else if conta.extra, estado?.precisaEntrar != true {
+                    Button { trocando = true } label: {
+                        if loja.trocando == conta.id { ProgressView().controlSize(.mini) } else { Text("Trocar") }
+                    }
+                    .controlSize(.small).disabled(loja.trocando != nil).fixedSize()
+                    .help("Usar esta conta em todos os Terminais (o mesmo que o /login).")
+                }
+            }
             menu
         }
     }
@@ -355,6 +396,9 @@ struct Cartao: View {
 
     private var menu: some View {
         Menu {
+            if conta.servico == .claude && conta.extra && !conta.ativa {
+                Button("Usar esta conta em todos os Terminais…") { trocando = true }
+            }
             Button("Abrir o \(conta.servico.ferramenta) nesta conta") { abrirFerramenta(conta) }
             Divider()
             Button(conta.extra ? "Entrar de novo" : "Entrar") { loja.entrar(conta) }

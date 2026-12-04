@@ -23,8 +23,15 @@ final class Loja: ObservableObject {
     @Published var estados: [String: Estado] = [:]
     @Published var login: LoginEmCurso?
     @Published var historico: [String: [Amostra]] = [:]
+    /// Claude: id da conta que está no login padrão (nil = nenhuma das pastas; aí aparece o cartão da conta atual).
+    @Published var ativaClaude: String?
+    @Published var trocando: String?
+    @Published var erroTroca: String?
+    private var sincronizado = false
     private var jaLidas = Set<String>()
     private var falhas429: [String: Int] = [:]
+    /// A última leitura boa de cada conta (o que vai para o disco).
+    private var boas: [String: Estado] = [:]
 
     private var perfis: [String: Perfil] = [:]
     private var lidas: [String: Date] = [:]
@@ -37,6 +44,7 @@ final class Loja: ObservableObject {
         if let d = try? Data(contentsOf: ARQ_ULTIMA), var u = try? JSONDecoder().decode([String: Estado].self, from: d) {
             for k in u.keys { u[k]?.antigo = true }
             estados = u
+            boas = u
         }
         carregarContas()
         if Bundle.main.bundleIdentifier != nil {
@@ -62,8 +70,16 @@ final class Loja: ObservableObject {
     func carregarContas() {
         var lista: [Conta] = []
         for s in Servico.allCases {
-            lista.append(Conta(servico: s, chave: "principal", nome: "Principal", dir: nil))
             try? FileManager.default.createDirectory(atPath: s.pasta, withIntermediateDirectories: true)
+            if s == .chatgpt {
+                lista.append(Conta(servico: s, chave: "principal", nome: "Principal", dir: nil))
+            } else if ativaClaude == nil {
+                // O login padrão ainda não tem pasta (antes da primeira troca, é a principal).
+                let temPasta = FileManager.default.fileExists(atPath: s.pasta + "/principal")
+                var c = Conta(servico: s, chave: temPasta ? "atual" : "principal", nome: temPasta ? "Conta atual" : "Principal", dir: nil)
+                c.ativa = sincronizado
+                lista.append(c)
+            }
             for n in ((try? FileManager.default.contentsOfDirectory(atPath: s.pasta)) ?? []).sorted() {
                 let dir = s.pasta + "/" + n
                 var isDir: ObjCBool = false
@@ -71,7 +87,9 @@ final class Loja: ObservableObject {
                 var nome = n
                 if let d = FileManager.default.contents(atPath: dir + "/painel.json"),
                    let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let s = j["nome"] as? String { nome = s }
-                lista.append(Conta(servico: s, chave: n, nome: nome, dir: dir))
+                var c = Conta(servico: s, chave: n, nome: nome, dir: dir)
+                c.ativa = s == .claude && c.id == ativaClaude
+                lista.append(c)
             }
         }
         if lista != contas { contas = lista }
@@ -80,6 +98,18 @@ final class Loja: ObservableObject {
     /// Lê o uso de cada conta: a cada 3 min, ou ao pedir (no máximo 1x por minuto); depois de 429, cada vez mais devagar.
     func atualizar(forcar: Bool = false) {
         if DEMO { return }
+        Task { await ciclo(forcar) }
+    }
+
+    private func ciclo(_ forcar: Bool) async {
+        // Primeiro descobre qual conta está em uso (e guarda nela o login mais recente).
+        carregarContas()
+        let ativa = await sincronizarAtiva(contas)
+        if ativa != ativaClaude || !sincronizado {
+            ativaClaude = ativa
+            sincronizado = true
+            perfis = perfis.filter { !$0.key.hasPrefix("claude:") }
+        }
         carregarContas()
         for c in contas where !lendo.contains(c.id) {
             // A Anthropic limita quantas vezes o uso pode ser lido (e o Claude Code também lê).
@@ -115,7 +145,8 @@ final class Loja: ObservableObject {
         if e.erro == nil {
             guardar(c, e)
             avisarLimite(c, e)
-            if let d = try? JSONEncoder().encode(estados.filter { $0.value.erro == nil }) { try? d.write(to: ARQ_ULTIMA, options: .atomic) }
+            boas[c.id] = e
+            if let d = try? JSONEncoder().encode(boas) { try? d.write(to: ARQ_ULTIMA, options: .atomic) }
         }
         jaLidas.insert(c.id)
     }
@@ -256,6 +287,24 @@ final class Loja: ObservableObject {
         }
         carregarContas()
         if let c = contas.first(where: { $0.servico == servico && $0.chave == chave }) { entrar(c) }
+    }
+
+    /// Põe a conta no login padrão: todos os Terminais passam a usar ela (o mesmo que o /login).
+    func trocar(para c: Conta) async {
+        guard c.servico == .claude, c.extra, !c.ativa, trocando == nil else { return }
+        trocando = c.id
+        defer { trocando = nil }
+        do {
+            try await trocarClaude(para: c, contas: contas)
+            lidas = [:]
+            sincronizado = false
+            await ciclo(true)
+            avisar("Claude: agora usando \(c.nome)", "Os Terminais passam a usar esta conta.")
+        } catch let f as Falha {
+            erroTroca = f.msg
+        } catch {
+            erroTroca = error.localizedDescription
+        }
     }
 
     func entrar(_ c: Conta) {

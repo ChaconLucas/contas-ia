@@ -45,9 +45,15 @@ xattr -dr com.apple.quarantine "/Applications/Contas IA.app"
 - **Conta principal**: a que já está logada no Claude Code (`~/.claude`) e no Codex (`~/.codex`). Aparece sozinha.
 - **Contas extras**: em **+ Conta**, dê um nome e entre no navegador. O app roda o login oficial (`claude auth login` / `codex login`) numa pasta só daquela conta (`~/.claude-contas/<nome>` ou `~/.codex-contas/<nome>`), então nada mexe no seu login principal.
   Dica: se o navegador já estiver logado em outra conta, saia antes ou use uma janela anônima.
+- **Trocar a conta em uso (Claude)**: o botão **Trocar** faz o mesmo que o `/login`: o Claude Code de todos os Terminais (e do VS Code) passa a usar aquela conta. Antes, o app guarda o login da conta que estava em uso na pasta dela (na primeira vez, cria `~/.claude-contas/principal`), então voltar é outro clique, sem login. A conta em uso aparece com **Em uso**. Uma cópia do `~/.claude.json` de antes da troca fica em `~/Library/Application Support/ContasIA/`.
+  Sessões abertas pegam a conta nova quando o Claude Code relê o login (como depois de um `/login` em outro Terminal).
 - **Abrir o Claude Code / Codex numa conta**: menu **⋯** do cartão. Abre o Terminal já com aquela conta.
 - O uso é lido a cada 3 minutos (a contagem até o reset corre ao vivo). A Anthropic limita essas leituras; se ela recusar (429), o app espera mais antes de tentar de novo. O histórico fica em `~/Library/Application Support/ContasIA/`.
 - Modo demonstração (dados falsos, para prints): `open -n --env CONTAS_IA_DEMO=1 "/Applications/Contas IA.app"`.
+
+## Testes
+
+`./Tests/troca.sh` testa a troca de conta (ida, volta e a renovação do login no meio) num ambiente separado, sem tocar no seu login.
 
 ## Privacidade e avisos
 
@@ -65,5 +71,6 @@ xattr -dr com.apple.quarantine "/Applications/Contas IA.app"
 - 5-hour and weekly rings with countdowns, pace projection, per-model weekly limits
 - limit resets you have (Claude grants, ChatGPT reset credits); **Use…** opens Claude Code for that account with `/limit-reset`
 - daily usage chart, notifications at 80% / 95% / reset, menu bar summary
+- **Switch** (Claude): does what `/login` does, so every terminal uses that account; the current login is saved first, so switching back is one click
 
 Install: `git clone` + `./build.sh` (macOS 14+, Xcode or Command Line Tools), or the zip from Releases (`xattr -dr com.apple.quarantine "/Applications/Contas IA.app"`). Extra accounts sign in with the official `claude auth login` / `codex login`, each in its own config folder. Unofficial: relies on the same usage endpoints Claude Code and Codex use, and may break. Not affiliated with Anthropic or OpenAI. MIT license.

@@ -5,6 +5,8 @@ import CryptoKit
 // Os tokens nunca saem deste Mac a não ser para a própria Anthropic ou OpenAI.
 
 let HOME = FileManager.default.homeDirectoryForCurrentUser.path
+/// Só para testes: põe pastas, ~/.claude.json e o item padrão das Chaves numa área separada.
+let RAIZ_TESTE = ProcessInfo.processInfo.environment["CONTAS_IA_TESTE"]
 let USUARIO = NSUserName()
 let CLAUDE_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e" // o do próprio Claude Code
 let CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"          // o do próprio Codex
@@ -44,7 +46,7 @@ enum Servico: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var nome: String { self == .claude ? "Claude" : "ChatGPT" }
     var ferramenta: String { self == .claude ? "Claude Code" : "Codex" }
-    var pasta: String { HOME + (self == .claude ? "/.claude-contas" : "/.codex-contas") }
+    var pasta: String { (RAIZ_TESTE ?? HOME) + (self == .claude ? "/.claude-contas" : "/.codex-contas") }
 }
 
 struct Conta: Identifiable, Hashable {
@@ -55,17 +57,23 @@ struct Conta: Identifiable, Hashable {
     /// nil = a conta principal; senão, a pasta usada como CLAUDE_CONFIG_DIR / CODEX_HOME.
     let dir: String?
 
+    /// Claude: é a conta que está no login padrão (a que todos os Terminais usam).
+    var ativa = false
+
     var id: String { "\(servico.rawValue):\(chave)" }
     var extra: Bool { dir != nil }
 
+    /// Login padrão do Claude Code (Chaves "Claude Code-credentials" + ~/.claude.json).
+    static let padraoClaude = Conta(servico: .claude, chave: "principal", nome: "", dir: nil)
+
     var ambiente: [String: String] {
-        guard let dir else { return [:] }
+        guard let dir, !ativa else { return [:] }
         return [servico == .claude ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME": dir]
     }
 
     /// Claude: o mesmo nome que o Claude Code dá ao item das Chaves (sha256 da pasta, 8 letras).
     var itemDasChaves: String {
-        guard let dir else { return "Claude Code-credentials" }
+        guard let dir else { return RAIZ_TESTE == nil ? "Claude Code-credentials" : "Claude Code-credentials-teste-contas-ia" }
         let h = SHA256.hash(data: Data(dir.precomposedStringWithCanonicalMapping.utf8)).map { String(format: "%02x", $0) }.joined()
         return "Claude Code-credentials-\(h.prefix(8))"
     }
@@ -205,13 +213,13 @@ func lerUso(_ c: Conta) async -> Estado {
 
 // MARK: - Claude (login nas Chaves, pelo `security`: o mesmo que o Claude Code usa, não pede permissão)
 
-private func lerLoginClaude(_ c: Conta) async -> [String: Any]? {
+func lerLoginClaude(_ c: Conta) async -> [String: Any]? {
     let (code, out) = await rodar("/usr/bin/security", ["find-generic-password", "-a", USUARIO, "-s", c.itemDasChaves, "-w"])
     guard code == 0 else { return nil }
     return try? JSONSerialization.jsonObject(with: Data(out.trimmingCharacters(in: .whitespacesAndNewlines).utf8)) as? [String: Any]
 }
 
-private func gravarLoginClaude(_ c: Conta, _ obj: [String: Any]) async throws {
+func gravarLoginClaude(_ c: Conta, _ obj: [String: Any]) async throws {
     let hex = try JSONSerialization.data(withJSONObject: obj).map { String(format: "%02x", $0) }.joined()
     // Pela entrada padrão, para o token não aparecer na lista de processos.
     _ = await rodar("/usr/bin/security", ["-i"], entrada: "add-generic-password -U -a \(USUARIO) -s \"\(c.itemDasChaves)\" -X \(hex)\n")
@@ -221,7 +229,7 @@ private func gravarLoginClaude(_ c: Conta, _ obj: [String: Any]) async throws {
 }
 
 /// Só para contas extras: ficam paradas e o token (8h) vence. A principal o Claude Code renova sozinho.
-private func renovarClaude(_ c: Conta, _ login: inout [String: Any]) async throws -> String {
+func renovarClaude(_ c: Conta, _ login: inout [String: Any]) async throws -> String {
     guard var o = login["claudeAiOauth"] as? [String: Any], let rt = o["refreshToken"] as? String else {
         throw Falha("Sem login.", precisaEntrar: true)
     }
@@ -247,7 +255,9 @@ func lerPerfilClaude(_ c: Conta) async -> Perfil? {
     return Perfil(email: j["email"] as? String, org: j["orgName"] as? String, plano: j["subscriptionType"] as? String)
 }
 
-private func usoClaude(_ c: Conta) async throws -> Estado {
+private func usoClaude(_ conta: Conta) async throws -> Estado {
+    // A conta em uso é lida pelo login padrão (o Claude Code cuida de renovar); a cópia dela na pasta fica parada.
+    let c = conta.ativa ? Conta.padraoClaude : conta
     var e = Estado()
     guard var login = await lerLoginClaude(c),
           let o = login["claudeAiOauth"] as? [String: Any],
@@ -425,4 +435,104 @@ func projecao(_ w: Janela, _ agora: Date) -> Double? {
     let decorrido = agora.timeIntervalSince(r.addingTimeInterval(-dur))
     guard decorrido > max(600, dur * 0.08) else { return nil }
     return min(100, w.pct / decorrido * dur)
+}
+
+// MARK: - Trocar a conta em uso (o mesmo que o /login faz)
+
+let CLAUDE_JSON = (RAIZ_TESTE ?? HOME) + "/.claude.json"
+
+/// Quem é o dono de um login: conta + organização.
+func identidade(_ login: [String: Any]?) -> String? {
+    guard let o = login?["claudeAiOauth"] as? [String: Any], let a = o["accountUuid"] as? String else { return nil }
+    return a + "/" + (o["organizationUuid"] as? String ?? "")
+}
+
+private func token(_ login: [String: Any]?) -> String? { (login?["claudeAiOauth"] as? [String: Any])?["accessToken"] as? String }
+
+private func lerJSON(_ p: String) -> [String: Any]? {
+    FileManager.default.contents(atPath: p).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+}
+
+/// Troca só o "oauthAccount" de um .claude.json, relendo o arquivo na hora e mantendo o resto e as permissões.
+private func gravarOauthAccount(_ p: String, _ conta: Any) throws {
+    var j = lerJSON(p) ?? [:]
+    j["oauthAccount"] = conta
+    let perm = (try? FileManager.default.attributesOfItem(atPath: p))?[.posixPermissions] ?? NSNumber(value: 0o600)
+    let d = try JSONSerialization.data(withJSONObject: j, options: [.prettyPrinted, .withoutEscapingSlashes])
+    try d.write(to: URL(fileURLWithPath: p), options: .atomic)
+    try? FileManager.default.setAttributes([.posixPermissions: perm], ofItemAtPath: p)
+}
+
+/// Qual conta (com pasta) está no login padrão agora. Aproveita e guarda nela o login mais recente,
+/// para que trocar depois (ou um /login feito à mão) não perca a renovação que o Claude Code fez.
+func sincronizarAtiva(_ contas: [Conta]) async -> String? {
+    guard let padrao = await lerLoginClaude(Conta.padraoClaude), let id = identidade(padrao) else { return nil }
+    for c in contas where c.servico == .claude && c.dir != nil {
+        let l = await lerLoginClaude(c)
+        guard identidade(l) == id else { continue }
+        if token(l) != token(padrao) { try? await gravarLoginClaude(c, padrao) }
+        return c.id
+    }
+    return nil
+}
+
+/// Põe a conta escolhida no login padrão: todos os Terminais (e o VS Code) passam a usar ela.
+/// Antes, guarda a conta que estava em uso na pasta dela (criando a pasta se ainda não existir).
+func trocarClaude(para b: Conta, contas: [Conta]) async throws {
+    guard let bDir = b.dir else { return }
+    var novo = await lerLoginClaude(b)
+    guard novo != nil, identidade(novo) != nil else { throw Falha("A conta \(b.nome) está sem login: entre de novo nela.") }
+    // Login parado vencido: renova antes, para o Claude Code receber um que funciona.
+    if let o = novo?["claudeAiOauth"] as? [String: Any], (num(o["expiresAt"]) ?? .infinity) - Date().timeIntervalSince1970 * 1000 < 300_000 {
+        var l = novo!
+        _ = try await renovarClaude(b, &l)
+        novo = l
+    }
+    guard let oaNovo = lerJSON(bDir + "/.claude.json")?["oauthAccount"] else {
+        throw Falha("Não achei os dados da conta \(b.nome). Entre de novo nela.")
+    }
+
+    // 1. Guarda a conta que está em uso.
+    if let padrao = await lerLoginClaude(Conta.padraoClaude), let id = identidade(padrao) {
+        var dona: Conta?
+        for c in contas where c.servico == .claude && c.dir != nil {
+            if identidade(await lerLoginClaude(c)) == id { dona = c; break }
+        }
+        let oaAtual = lerJSON(CLAUDE_JSON)?["oauthAccount"]
+        if dona == nil { dona = try criarPasta(para: oaAtual) }
+        guard let a = dona, let aDir = a.dir else { throw Falha("Não consegui guardar a conta atual.") }
+        try await gravarLoginClaude(a, padrao)
+        if let oaAtual { try gravarOauthAccount(aDir + "/.claude.json", oaAtual) }
+    }
+
+    // 2. Cópia de segurança do ~/.claude.json e troca.
+    let backup = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("ContasIA/claude.json.antes-da-troca")
+    try? FileManager.default.removeItem(at: backup)
+    try? FileManager.default.copyItem(at: URL(fileURLWithPath: CLAUDE_JSON), to: backup)
+    try await gravarLoginClaude(Conta.padraoClaude, novo!)
+    try gravarOauthAccount(CLAUDE_JSON, oaNovo)
+}
+
+/// Pasta para uma conta que só existia no login padrão (ex.: a principal, na primeira troca).
+private func criarPasta(para oa: Any?) throws -> Conta {
+    let email = (oa as? [String: Any])?["emailAddress"] as? String ?? ""
+    let pasta = Servico.claude.pasta
+    var chave = "principal", nome = "Principal"
+    if FileManager.default.fileExists(atPath: pasta + "/principal") {
+        nome = String(email.split(separator: "@").first ?? "conta")
+        let base = nome.lowercased().replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
+        chave = base.isEmpty ? "conta" : base
+        var n = 2
+        while FileManager.default.fileExists(atPath: pasta + "/" + chave) { chave = "\(base)-\(n)"; n += 1 }
+    }
+    let dir = pasta + "/" + chave
+    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    let painel = try JSONSerialization.data(withJSONObject: ["nome": nome])
+    FileManager.default.createFile(atPath: dir + "/painel.json", contents: painel)
+    var cfg: [String: Any] = ["hasCompletedOnboarding": true]
+    if let oa { cfg["oauthAccount"] = oa }
+    FileManager.default.createFile(atPath: dir + "/.claude.json", contents: try JSONSerialization.data(withJSONObject: cfg),
+                                   attributes: [.posixPermissions: 0o600])
+    return Conta(servico: .claude, chave: chave, nome: nome, dir: dir)
 }
