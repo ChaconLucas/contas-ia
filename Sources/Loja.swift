@@ -45,6 +45,8 @@ final class Loja: ObservableObject {
             for k in u.keys { u[k]?.antigo = true }
             estados = u
             boas = u
+            // Leitura guardada com menos de 5 min: não lê de novo ao abrir.
+            for (k, e) in u { if let l = e.lidoEm, Date().timeIntervalSince(l) < 300 { lidas[k] = l } }
         }
         carregarContas()
         if Bundle.main.bundleIdentifier != nil {
@@ -95,7 +97,7 @@ final class Loja: ObservableObject {
         if lista != contas { contas = lista }
     }
 
-    /// Lê o uso de cada conta: a cada 3 min, ou ao pedir (no máximo 1x por minuto); depois de 429, cada vez mais devagar.
+    /// Lê o uso de cada conta: a cada 5 min, espaçadas, ou ao pedir (no máximo 1x por minuto); depois de 429, cada vez mais devagar.
     func atualizar(forcar: Bool = false) {
         if DEMO { return }
         Task { await ciclo(forcar) }
@@ -111,16 +113,23 @@ final class Loja: ObservableObject {
             perfis = perfis.filter { !$0.key.hasPrefix("claude:") }
         }
         carregarContas()
+        var fila = 0
         for c in contas where !lendo.contains(c.id) {
             // A Anthropic limita quantas vezes o uso pode ser lido (e o Claude Code também lê).
             // Normal: a cada 3 min; "Atualizar": no máximo 1x por minuto; depois de 429: 3, 6, 12… até 30 min.
             let bloqueios = falhas429[c.id] ?? 0
             let minimo: TimeInterval = bloqueios > 0 ? min(1800, 180 * pow(2, Double(bloqueios - 1)))
-                : forcar ? (estados[c.id]?.erro != nil ? 10 : 60) : 175
+                : forcar ? (estados[c.id]?.erro != nil ? 30 : 60) : 295
             if let l = lidas[c.id], Date().timeIntervalSince(l) < minimo { continue }
             lendo.insert(c.id)
             lidas[c.id] = Date()
-            Task { await ler(c) }
+            let espera = Double(fila) * 4
+            fila += 1
+            Task {
+                // Espaça as leituras (a Anthropic limita pedidos seguidos).
+                if espera > 0 { try? await Task.sleep(for: .seconds(espera)) }
+                await ler(c)
+            }
         }
     }
 
