@@ -169,7 +169,7 @@ struct ConsumoPorDia: View {
                 }
                 .chartForegroundStyleScale(range: tons(Cor.de(servico), contas.count))
                 .chartXAxis { AxisMarks(values: .stride(by: .day)) { _ in AxisValueLabel(format: .dateTime.weekday(.abbreviated), centered: true) } }
-                .chartYAxis { AxisMarks { v in AxisGridLine().foregroundStyle(.white.opacity(0.06)); AxisValueLabel { Text("\(v.as(Double.self).map { Int($0) } ?? 0)%") } } }
+                .chartYAxis { AxisMarks { v in AxisGridLine().foregroundStyle(.white.opacity(0.06)); AxisValueLabel { Text(v.as(Double.self).map { $0 < 10 && $0.rounded() != $0 ? String(format: "%.1f%%", $0) : "\(Int($0))%" } ?? "") } } }
                 .frame(height: 150)
             }
             .padding(16)
@@ -234,55 +234,122 @@ struct Cartao: View {
     let estado: Estado?
     let agora: Date
     @State private var confirmando = false
+    @State private var usando: ResetLimite?
 
     var body: some View {
         let cor = Cor.de(conta.servico)
         let esgotada = estado?.esgotada(em: agora) == true
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top, spacing: 12) {
-                Avatar(nome: conta.nome, cor: cor)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(conta.nome).font(.system(size: 16, weight: .semibold))
-                    Text(estado?.email ?? (estado?.precisaEntrar == true ? "sem login" : " "))
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                }
-                Spacer(minLength: 6)
-                menu
-            }
+        VStack(alignment: .leading, spacing: 0) {
+            cabecalho(cor).padding(.bottom, 18)
 
             if let e = estado, !e.janelas.isEmpty {
-                StatusConta(estado: e, servico: conta.servico, agora: agora)
-                HStack(alignment: .top, spacing: 0) {
-                    ForEach(e.janelas.prefix(2)) { w in
-                        Anel(janela: w, servico: conta.servico, agora: agora).frame(maxWidth: .infinity)
-                    }
+                VStack(spacing: 16) {
+                    ForEach(e.janelas.prefix(2)) { BarraUso(janela: $0, servico: conta.servico, agora: agora) }
                 }
-                ForEach(e.janelas.dropFirst(2)) { w in LinhaJanela(janela: w, servico: conta.servico, agora: agora) }
-                if !e.resets.isEmpty { ListaResets(conta: conta, resets: e.resets) }
-                selos(e)
+                let extras = Array(e.janelas.dropFirst(2))
+                if !extras.isEmpty {
+                    VStack(spacing: 6) {
+                        ForEach(extras) { MiniJanela(janela: $0, servico: conta.servico, agora: agora) }
+                    }
+                    .padding(.top, 14)
+                }
             } else if estado == nil {
-                HStack { Spacer(); ProgressView().controlSize(.small); Spacer() }.frame(height: 150)
+                HStack { Spacer(); ProgressView().controlSize(.small); Spacer() }.frame(height: 110)
             }
 
-            if let e = estado, let erro = e.erro {
-                Label(erro + (e.antigo ? " Mostrando a última leitura." : ""), systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption).foregroundStyle(Cor.alerta)
-                    .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Cor.alerta.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            }
-            if estado?.precisaEntrar == true {
-                Button { loja.entrar(conta) } label: {
-                    Text("Entrar no \(conta.servico.nome)").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent).tint(cor).controlSize(.large)
-            }
+            Spacer(minLength: 0)
+            rodape(cor)
         }
         .padding(18)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(esgotada ? Cor.perigo.opacity(0.06) : Cor.cartao, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(esgotada ? Cor.perigo.opacity(0.35) : Cor.borda))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(esgotada ? Cor.perigo.opacity(0.05) : Cor.cartao, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(esgotada ? Cor.perigo.opacity(0.3) : Cor.borda))
         .confirmationDialog("Sair da conta \(conta.nome) do \(conta.servico.nome) e tirar do app?", isPresented: $confirmando) {
             Button("Sair e remover", role: .destructive) { Task { await loja.remover(conta) } }
+        }
+        .confirmationDialog("Usar o \(usando?.nome ?? "reset") da conta \(conta.nome)?",
+                            isPresented: Binding(get: { usando != nil }, set: { if !$0 { usando = nil } }),
+                            titleVisibility: .visible, presenting: usando) { r in
+            Button("Abrir o Claude Code e usar") { abrirFerramenta(conta, comando: "/limit-reset" + (r.tipo.map { " " + $0 } ?? "")) }
+            Button("Cancelar", role: .cancel) {}
+        } message: { r in
+            Text("Abre o Claude Code desta conta com o /limit-reset. Ele mostra o que o reset devolve e pede uma última confirmação antes de gastar (\(r.restantes) de \(r.total)).")
+        }
+    }
+
+    // Nome, plano e estado numa linha; e-mail embaixo.
+    private func cabecalho(_ cor: Color) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            Avatar(nome: conta.nome, cor: cor)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text(conta.nome).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                    if let e = estado, !e.janelas.isEmpty { StatusPilula(estado: e, agora: agora) }
+                }
+                HStack(spacing: 6) {
+                    Text(estado?.email ?? (estado?.precisaEntrar == true ? "sem login" : " "))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    if let p = estado?.plano {
+                        Text(p.uppercased() + nivel(estado?.tier))
+                            .font(.system(size: 9, weight: .bold)).tracking(0.5).foregroundStyle(.tertiary)
+                            .padding(.horizontal, 5).padding(.vertical, 1.5)
+                            .overlay(Capsule().strokeBorder(Cor.borda))
+                            .fixedSize()
+                    }
+                }
+            }
+            .layoutPriority(1)
+            Spacer(minLength: 6)
+            menu
+        }
+    }
+
+    @ViewBuilder private func rodape(_ cor: Color) -> some View {
+        let e = estado
+        let disponiveis = (e?.resets ?? []).filter { $0.restantes > 0 }
+        let guardados = e?.resetsDisponiveis ?? 0
+        let temAlgo = e?.erro != nil || !disponiveis.isEmpty || guardados > 0 || e?.creditos != nil || e?.precisaEntrar == true
+        if temAlgo {
+            VStack(alignment: .leading, spacing: 10) {
+                Rectangle().fill(Cor.borda).frame(height: 1).padding(.bottom, 2)
+                if let e, let erro = e.erro {
+                    Label(erro + (e.antigo ? " Mostrando a última leitura." : ""), systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption).foregroundStyle(Cor.alerta).fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(disponiveis) { r in
+                    HStack(spacing: 10) {
+                        Image(systemName: "arrow.counterclockwise.circle.fill").font(.system(size: 17)).foregroundStyle(Cor.livre)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(r.nome + (r.restantes > 1 ? " ×\(r.restantes)" : "")).font(.callout.weight(.medium)).lineLimit(1)
+                            Text((r.usavelAgora ? "disponível" : "ainda não dá para usar") + (r.ate.map { " · até \(dataCurta($0))" } ?? ""))
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer(minLength: 6)
+                        if r.usavelAgora && conta.servico == .claude {
+                            Button("Usar") { usando = r }
+                                .buttonStyle(.borderedProminent).tint(Cor.livre.opacity(0.85)).controlSize(.small)
+                        }
+                    }
+                }
+                if guardados > 0 {
+                    HStack(spacing: 10) {
+                        Image(systemName: "arrow.counterclockwise.circle.fill").font(.system(size: 17)).foregroundStyle(Cor.livre)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(guardados == 1 ? "1 reset guardado" : "\(guardados) resets guardados").font(.callout.weight(.medium))
+                            Text((e?.resetsUsaveis ?? 0) > 0 ? "dá para usar agora no ChatGPT ou no Codex" : "para quando bater o limite")
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                }
+                if let c = e?.creditos {
+                    Label(c, systemImage: "plus.circle").font(.caption).foregroundStyle(.secondary)
+                }
+                if e?.precisaEntrar == true {
+                    Button { loja.entrar(conta) } label: { Text("Entrar no \(conta.servico.nome)").frame(maxWidth: .infinity) }
+                        .buttonStyle(.borderedProminent).tint(cor).controlSize(.large)
+                }
+            }
+            .padding(.top, 18)
         }
     }
 
@@ -303,29 +370,10 @@ struct Cartao: View {
                 Button("Remover…", role: .destructive) { confirmando = true }
             }
         } label: {
-            Image(systemName: "ellipsis").font(.system(size: 13, weight: .bold)).foregroundStyle(.secondary)
-                .frame(width: 28, height: 28).background(.white.opacity(0.06), in: Circle())
+            Image(systemName: "ellipsis").font(.system(size: 12, weight: .bold)).foregroundStyle(.secondary)
+                .frame(width: 26, height: 26).background(.white.opacity(0.06), in: Circle())
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-    }
-
-    @ViewBuilder private func selos(_ e: Estado) -> some View {
-        let itens: [(String, String, Color)] = [
-            e.plano.map { ("creditcard", $0.uppercased() + nivel(e.tier), Color.secondary) },
-            e.resetsDisponiveis.map { n in
-                ("arrow.counterclockwise", n == 1 ? "1 reset disponível" : "\(n) resets disponíveis", n > 0 ? Cor.livre : Color.secondary)
-            },
-            e.creditos.map { ("plus.circle", $0, Color.secondary) },
-        ].compactMap { $0 }
-        if !itens.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                FlowRow(itens.map { Selo(icone: $0.0, texto: $0.1, cor: $0.2) })
-                if let n = e.resetsDisponiveis, n > 0, let u = e.resetsUsaveis {
-                    Text(u > 0 ? "Dá para usar \(u) agora, no app do ChatGPT ou no Codex." : "Ficam guardados para quando bater o limite.")
-                        .font(.caption2).foregroundStyle(.tertiary)
-                }
-            }
-        }
     }
 
     private func nivel(_ t: String?) -> String {
@@ -334,48 +382,97 @@ struct Cartao: View {
     }
 }
 
-struct ListaResets: View {
-    let conta: Conta
-    let resets: [ResetLimite]
-    @State private var usando: ResetLimite?
+/// Estado curto no canto do cartão (a hora de volta fica na própria barra).
+struct StatusPilula: View {
+    let estado: Estado
+    let agora: Date
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("RESETS DE LIMITE").font(.system(size: 10.5, weight: .semibold)).tracking(0.6).foregroundStyle(.tertiary)
-            ForEach(resets) { r in
-                let ativo = r.restantes > 0
-                HStack(spacing: 8) {
-                    Image(systemName: ativo ? "arrow.counterclockwise.circle.fill" : "checkmark.circle")
-                        .foregroundStyle(ativo ? Cor.livre : Color.secondary)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(r.nome).font(.callout.weight(.medium)).foregroundStyle(ativo ? .primary : .secondary)
-                        Text(detalhe(r)).font(.caption).foregroundStyle(.secondary)
+        let maior = estado.janelas.prefix(2).map { pctAgora($0, agora) }.max() ?? 0
+        let (cor, texto): (Color, String) = {
+            if estado.esgotada(em: agora) { return estado.temResetUsavel ? (Cor.alerta, "Tem reset") : (Cor.perigo, "Esgotada") }
+            if maior >= 80 { return (Cor.alerta, "Perto do limite") }
+            return (Cor.livre, "Livre")
+        }()
+        HStack(spacing: 5) {
+            Circle().fill(cor).frame(width: 6, height: 6)
+            Text(texto).font(.system(size: 11, weight: .semibold)).foregroundStyle(cor)
+        }
+        .padding(.horizontal, 8).padding(.vertical, 3)
+        .background(cor.opacity(0.12), in: Capsule())
+        .fixedSize()
+    }
+}
+
+/// Uma janela de limite: nome, %, barra (com a "sombra" do ritmo) e quando reseta.
+struct BarraUso: View {
+    let janela: Janela
+    let servico: Servico
+    let agora: Date
+
+    var body: some View {
+        let pct = pctAgora(janela, agora)
+        let cor = Cor.uso(pct, servico)
+        let previsto = projecao(janela, agora)
+        let r = ritmo(janela, agora)
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(janela.rotulo).font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                Spacer()
+                (Text("\(Int(pct.rounded()))").font(.system(size: 22, weight: .bold, design: .rounded))
+                 + Text("%").font(.system(size: 13, weight: .semibold, design: .rounded)).foregroundColor(.secondary))
+                    .monospacedDigit()
+            }
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.07))
+                    if let p = previsto, p > pct {
+                        Capsule().fill(cor.opacity(0.22)).frame(width: g.size.width * min(1, p / 100))
                     }
-                    Spacer()
-                    if ativo && r.usavelAgora && conta.servico == .claude {
-                        Button("Usar…") { usando = r }.controlSize(.small).tint(Cor.livre)
-                    }
-                    Text("\(r.restantes)/\(r.total)").font(.callout.weight(.semibold)).monospacedDigit()
-                        .foregroundStyle(ativo ? Cor.livre : Color.secondary)
+                    Capsule().fill(cor).frame(width: pct > 0 ? max(8, g.size.width * min(1, pct / 100)) : 0)
                 }
             }
+            .frame(height: 8)
+            .help(r.map { "Nesse ritmo: \($0.0)" } ?? "")
+            HStack(spacing: 6) {
+                Text(linhaReset).foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                if let (texto, acaba) = r, acaba {
+                    Label(texto, systemImage: "flame.fill").foregroundStyle(Cor.alerta).fontWeight(.semibold)
+                }
+            }
+            .font(.caption).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
         }
-        .confirmationDialog("Usar o \(usando?.nome ?? "reset") da conta \(conta.nome)?", isPresented: Binding(get: { usando != nil }, set: { if !$0 { usando = nil } }),
-                            titleVisibility: .visible, presenting: usando) { r in
-            Button("Abrir o Claude Code e usar") { abrirFerramenta(conta, comando: "/limit-reset" + (r.tipo.map { " " + $0 } ?? "")) }
-            Button("Cancelar", role: .cancel) {}
-        } message: { r in
-            Text("Vai abrir o Claude Code desta conta com o /limit-reset. Ele mostra o que o reset devolve e pede uma última confirmação antes de gastar (\(r.restantes) de \(r.total)).")
-        }
-        .padding(12)
-        .background(Cor.livre.opacity(resets.contains { $0.restantes > 0 } ? 0.06 : 0.0), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Cor.borda))
+        .animation(.easeOut(duration: 0.5), value: pct)
     }
 
-    private func detalhe(_ r: ResetLimite) -> String {
-        let prazo = r.ate.map { " · até \(dataCurta($0))" } ?? ""
-        if r.restantes == 0 { return "usado" + prazo }
-        return (r.usavelAgora ? "dá para usar agora" : "ainda não dá para usar") + prazo
+    private var linhaReset: String {
+        guard let r = janela.resetsAt, !janela.naoComecou else { return "começa no 1º uso" }
+        if r <= agora { return "✓ resetou" }
+        return "\(janela.pct >= 100 ? "volta" : "reseta") \(hora(r)) · em \(falta(r.timeIntervalSince(agora)))"
+    }
+}
+
+/// Limite extra (ex.: semana do Fable) numa linha.
+struct MiniJanela: View {
+    let janela: Janela
+    let servico: Servico
+    let agora: Date
+
+    var body: some View {
+        let pct = pctAgora(janela, agora)
+        HStack(spacing: 10) {
+            Text(janela.rotulo.replacingOccurrences(of: "Semana · ", with: "") + " · semana")
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.07))
+                    Capsule().fill(Cor.uso(pct, servico).opacity(0.8)).frame(width: pct > 0 ? max(5, g.size.width * min(1, pct / 100)) : 0)
+                }
+            }
+            .frame(height: 5)
+            Text("\(Int(pct.rounded()))%").font(.caption.weight(.semibold)).monospacedDigit().frame(width: 34, alignment: .trailing)
+        }
     }
 }
 
@@ -395,84 +492,6 @@ func dataCurta(_ d: Date) -> String {
     f.locale = Locale(identifier: "pt_BR")
     f.dateFormat = Calendar.current.isDate(d, equalTo: Date(), toGranularity: .year) ? "d MMM" : "d MMM yyyy"
     return f.string(from: d).replacingOccurrences(of: ".", with: "")
-}
-
-struct StatusConta: View {
-    let estado: Estado
-    let servico: Servico
-    let agora: Date
-
-    var body: some View {
-        let maior = estado.janelas.prefix(2).map { pctAgora($0, agora) }.max() ?? 0
-        let (cor, icone, texto): (Color, String, String) = {
-            if estado.esgotada(em: agora) {
-                let volta = estado.voltaEm(agora).map { "volta \(hora($0)) · em \(falta($0.timeIntervalSince(agora)))" } ?? "aguardando o reset"
-                if estado.temResetUsavel { return (Cor.alerta, "arrow.counterclockwise.circle.fill", "No limite · tem reset para usar") }
-                return (Cor.perigo, "xmark.octagon.fill", "Esgotada · \(volta)")
-            }
-            if maior >= 80 { return (Cor.alerta, "exclamationmark.circle.fill", "Quase no limite") }
-            return (Cor.livre, "checkmark.circle.fill", "Livre")
-        }()
-        Label(texto, systemImage: icone)
-            .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(cor).monospacedDigit()
-            .padding(.horizontal, 10).padding(.vertical, 6)
-            .background(cor.opacity(0.12), in: Capsule())
-    }
-}
-
-struct Anel: View {
-    let janela: Janela
-    let servico: Servico
-    let agora: Date
-
-    var body: some View {
-        let pct = pctAgora(janela, agora)
-        let cor = Cor.uso(pct, servico)
-        VStack(spacing: 10) {
-            ZStack {
-                Circle().stroke(.white.opacity(0.07), lineWidth: 9)
-                Circle().trim(from: 0, to: max(0.001, min(1, pct / 100)))
-                    .stroke(cor, style: StrokeStyle(lineWidth: 9, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .animation(.easeOut(duration: 0.6), value: pct)
-                VStack(spacing: 0) {
-                    Text("\(Int(pct.rounded()))").font(.system(size: 26, weight: .bold, design: .rounded)).monospacedDigit()
-                    + Text("%").font(.system(size: 14, weight: .semibold, design: .rounded)).foregroundColor(.secondary)
-                }
-            }
-            .frame(width: 84, height: 84)
-            VStack(spacing: 2) {
-                Text(janela.rotulo).font(.callout.weight(.semibold))
-                Text(quando(janela, agora)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                if let (texto, acaba) = ritmo(janela, agora) {
-                    Text(texto).font(.caption2.weight(acaba ? .semibold : .regular))
-                        .foregroundStyle(acaba ? Cor.alerta : Color.secondary.opacity(0.7)).padding(.top, 2)
-                }
-            }
-        }
-    }
-}
-
-struct LinhaJanela: View {
-    let janela: Janela
-    let servico: Servico
-    let agora: Date
-
-    var body: some View {
-        let pct = pctAgora(janela, agora)
-        HStack(spacing: 10) {
-            Text(janela.rotulo).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
-            GeometryReader { g in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.white.opacity(0.07))
-                    Capsule().fill(Cor.uso(pct, servico)).frame(width: max(4, g.size.width * min(1, pct / 100)))
-                }
-            }
-            .frame(height: 5)
-            Text("\(Int(pct.rounded()))%").font(.caption.weight(.semibold)).monospacedDigit().frame(width: 36, alignment: .trailing)
-        }
-    }
 }
 
 struct Avatar: View {
@@ -495,30 +514,6 @@ struct Simbolo: View {
             .font(.system(size: tamanho * 0.45, weight: .bold)).foregroundStyle(.white)
             .frame(width: tamanho, height: tamanho)
             .background(Cor.de(servico).gradient, in: RoundedRectangle(cornerRadius: tamanho * 0.3, style: .continuous))
-    }
-}
-
-struct Selo: View {
-    let icone: String
-    let texto: String
-    let cor: Color
-    var body: some View {
-        Label(texto, systemImage: icone)
-            .font(.system(size: 11.5, weight: .medium)).foregroundStyle(cor)
-            .padding(.horizontal, 9).padding(.vertical, 5)
-            .background(.white.opacity(0.05), in: Capsule())
-            .overlay(Capsule().strokeBorder(Cor.borda))
-    }
-}
-
-struct FlowRow<V: View>: View {
-    let itens: [V]
-    init(_ itens: [V]) { self.itens = itens }
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 6) { ForEach(itens.indices, id: \.self) { itens[$0] } }
-            VStack(alignment: .leading, spacing: 6) { ForEach(itens.indices, id: \.self) { itens[$0] } }
-        }
     }
 }
 

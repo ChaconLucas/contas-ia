@@ -81,7 +81,7 @@ struct Conta: Identifiable, Hashable {
     }
 }
 
-struct Janela: Identifiable, Hashable {
+struct Janela: Identifiable, Hashable, Codable {
     let id: String
     let rotulo: String
     let pct: Double
@@ -95,7 +95,7 @@ struct Janela: Identifiable, Hashable {
 struct Perfil { var email, org, plano: String? }
 
 /// Um reset de limite que a conta ganhou (Claude: "grants"; ChatGPT: créditos de reset).
-struct ResetLimite: Identifiable, Hashable {
+struct ResetLimite: Identifiable, Hashable, Codable {
     let id: String
     let nome: String
     let restantes: Int
@@ -106,7 +106,7 @@ struct ResetLimite: Identifiable, Hashable {
     var tipo: String? = nil
 }
 
-struct Estado {
+struct Estado: Codable {
     var email, org, plano, tier: String?
     var janelas: [Janela] = []
     var limiteAtingido = false
@@ -415,6 +415,14 @@ func ritmo(_ w: Janela, _ agora: Date) -> (String, Bool)? {
     guard decorrido > max(600, dur * 0.08) else { return nil }
     let taxa = w.pct / decorrido
     let fim = agora.addingTimeInterval((100 - w.pct) / taxa)
-    if fim < r { return ("nesse ritmo acaba \(hora(fim))", true) }
-    return ("nesse ritmo fecha em ~\(Int(min(99, w.pct / decorrido * dur).rounded()))%", false)
+    if fim < r { return ("acaba \(hora(fim))", true) }
+    return ("fecha em ~\(Int(min(99, w.pct / decorrido * dur).rounded()))%", false)
+}
+
+/// Até onde o % chega no reset, no ritmo atual (para a "sombra" da barra).
+func projecao(_ w: Janela, _ agora: Date) -> Double? {
+    guard let r = w.resetsAt, let dur = w.duracao, !w.naoComecou, r > agora, w.pct > 0 else { return nil }
+    let decorrido = agora.timeIntervalSince(r.addingTimeInterval(-dur))
+    guard decorrido > max(600, dur * 0.08) else { return nil }
+    return min(100, w.pct / decorrido * dur)
 }

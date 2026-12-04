@@ -14,6 +14,8 @@ let ARQ_HISTORICO: URL = {
     try? FileManager.default.createDirectory(at: pasta, withIntermediateDirectories: true)
     return pasta.appendingPathComponent(DEMO ? "historico-demo.json" : "historico.json")
 }()
+/// A última leitura de cada conta, para o app abrir já com números.
+let ARQ_ULTIMA = ARQ_HISTORICO.deletingLastPathComponent().appendingPathComponent("ultima-leitura.json")
 
 @MainActor
 final class Loja: ObservableObject {
@@ -31,6 +33,10 @@ final class Loja: ObservableObject {
     init() {
         if DEMO { demonstracao(); return }
         if let d = try? Data(contentsOf: ARQ_HISTORICO), let h = try? JSONDecoder().decode([String: [Amostra]].self, from: d) { historico = h }
+        if let d = try? Data(contentsOf: ARQ_ULTIMA), var u = try? JSONDecoder().decode([String: Estado].self, from: d) {
+            for k in u.keys { u[k]?.antigo = true }
+            estados = u
+        }
         carregarContas()
         if Bundle.main.bundleIdentifier != nil {
             UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
@@ -75,7 +81,9 @@ final class Loja: ObservableObject {
         if DEMO { return }
         carregarContas()
         for c in contas where !lendo.contains(c.id) {
-            let minimo: TimeInterval = forcar ? (estados[c.id]?.erro != nil ? 3 : 15) : 55
+            // Depois de um 429 (pedidos demais), espera 3 min antes de tentar de novo.
+            let calma = estados[c.id]?.erro?.contains("429") == true
+            let minimo: TimeInterval = calma ? 180 : forcar ? (estados[c.id]?.erro != nil ? 3 : 15) : 55
             if let l = lidas[c.id], Date().timeIntervalSince(l) < minimo { continue }
             lendo.insert(c.id)
             lidas[c.id] = Date()
@@ -103,6 +111,7 @@ final class Loja: ObservableObject {
         if e.erro == nil {
             guardar(c, e)
             avisarLimite(c, e)
+            if let d = try? JSONEncoder().encode(estados.filter { $0.value.erro == nil }) { try? d.write(to: ARQ_ULTIMA, options: .atomic) }
         }
         jaLidas.insert(c.id)
     }
