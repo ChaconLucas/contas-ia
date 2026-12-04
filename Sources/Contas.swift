@@ -318,7 +318,7 @@ private func conferir(_ code: Int, _ c: Conta) throws {
     switch code {
     case 200: return
     case 401: throw Falha(c.extra ? "O login venceu: entre de novo." : "Login vencido: use o \(c.servico.ferramenta) uma vez.", precisaEntrar: c.extra)
-    case 429: throw Falha("A \(quem) pediu calma (429). Tento de novo já já.")
+    case 429: throw Falha("A \(quem) limitou as leituras (429). Tento de novo em alguns minutos.")
     default: throw Falha("A \(quem) respondeu \(code).")
     }
 }

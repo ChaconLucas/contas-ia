@@ -24,6 +24,7 @@ final class Loja: ObservableObject {
     @Published var login: LoginEmCurso?
     @Published var historico: [String: [Amostra]] = [:]
     private var jaLidas = Set<String>()
+    private var falhas429: [String: Int] = [:]
 
     private var perfis: [String: Perfil] = [:]
     private var lidas: [String: Date] = [:]
@@ -44,7 +45,7 @@ final class Loja: ObservableObject {
         atualizar()
         Task { [weak self] in
             while true {
-                try? await Task.sleep(for: .seconds(60))
+                try? await Task.sleep(for: .seconds(30))
                 self?.atualizar()
             }
         }
@@ -76,14 +77,16 @@ final class Loja: ObservableObject {
         if lista != contas { contas = lista }
     }
 
-    /// Lê o uso de cada conta: no máximo 1x por minuto, ou a cada 15 s quando você pede (3 s se deu erro).
+    /// Lê o uso de cada conta: a cada 3 min, ou ao pedir (no máximo 1x por minuto); depois de 429, cada vez mais devagar.
     func atualizar(forcar: Bool = false) {
         if DEMO { return }
         carregarContas()
         for c in contas where !lendo.contains(c.id) {
-            // Depois de um 429 (pedidos demais), espera 3 min antes de tentar de novo.
-            let calma = estados[c.id]?.erro?.contains("429") == true
-            let minimo: TimeInterval = calma ? 180 : forcar ? (estados[c.id]?.erro != nil ? 3 : 15) : 55
+            // A Anthropic limita quantas vezes o uso pode ser lido (e o Claude Code também lê).
+            // Normal: a cada 3 min; "Atualizar": no máximo 1x por minuto; depois de 429: 3, 6, 12… até 30 min.
+            let bloqueios = falhas429[c.id] ?? 0
+            let minimo: TimeInterval = bloqueios > 0 ? min(1800, 180 * pow(2, Double(bloqueios - 1)))
+                : forcar ? (estados[c.id]?.erro != nil ? 10 : 60) : 175
             if let l = lidas[c.id], Date().timeIntervalSince(l) < minimo { continue }
             lendo.insert(c.id)
             lidas[c.id] = Date()
@@ -94,6 +97,7 @@ final class Loja: ObservableObject {
     private func ler(_ c: Conta) async {
         if c.servico == .claude, perfis[c.id] == nil, let p = await lerPerfilClaude(c) { perfis[c.id] = p }
         var e = await lerUso(c)
+        falhas429[c.id] = e.erro?.contains("429") == true ? (falhas429[c.id] ?? 0) + 1 : 0
         if let p = perfis[c.id] {
             e.email = p.email
             e.org = p.org

@@ -46,7 +46,7 @@ xattr -dr com.apple.quarantine "/Applications/Contas IA.app"
 - **Contas extras**: em **+ Conta**, dê um nome e entre no navegador. O app roda o login oficial (`claude auth login` / `codex login`) numa pasta só daquela conta (`~/.claude-contas/<nome>` ou `~/.codex-contas/<nome>`), então nada mexe no seu login principal.
   Dica: se o navegador já estiver logado em outra conta, saia antes ou use uma janela anônima.
 - **Abrir o Claude Code / Codex numa conta**: menu **⋯** do cartão. Abre o Terminal já com aquela conta.
-- O uso é lido a cada minuto. O histórico fica em `~/Library/Application Support/ContasIA/`.
+- O uso é lido a cada 3 minutos (a contagem até o reset corre ao vivo). A Anthropic limita essas leituras; se ela recusar (429), o app espera mais antes de tentar de novo. O histórico fica em `~/Library/Application Support/ContasIA/`.
 - Modo demonstração (dados falsos, para prints): `open -n --env CONTAS_IA_DEMO=1 "/Applications/Contas IA.app"`.
 
 ## Privacidade e avisos
