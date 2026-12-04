@@ -1,0 +1,69 @@
+# Contas IA
+
+App para Mac que mostra, ao vivo, os limites de **várias contas do Claude e do ChatGPT** ao mesmo tempo: uso das 5 horas e da semana, quando cada um reseta, quais resets de limite você tem guardados e qual conta usar agora.
+
+*A macOS app that shows live usage limits (5-hour and weekly) for several Claude and ChatGPT accounts at once. [English below](#english).*
+
+![Contas IA](docs/tela.png)
+
+## O que mostra
+
+- **Use agora**: a conta com mais folga em cada serviço.
+- **Livre / Quase no limite / Esgotada**, com a hora exata em que volta.
+- **5 horas e semana** em anéis, com contagem regressiva até o reset.
+- **Ritmo**: "nesse ritmo acaba qui 14:00" ou "fecha em ~60%".
+- **Semana por modelo** (ex.: o limite separado do Fable).
+- **Resets de limite**: Claude (ex.: reset completo, reset do Fable, com prazo) e ChatGPT (resets guardados). O botão **Usar…** abre o Claude Code da conta com o `/limit-reset`, e o próprio Claude Code confirma antes de gastar.
+- **Consumo por dia**: quanto da semana cada conta gastou em cada dia.
+- **Avisos** do Mac em 80%, 95% e quando um limite reseta.
+- Na **barra de menus**: o uso das 5h da conta principal de cada serviço (`C 75% · G 12%`).
+
+![Consumo por dia](docs/historico.png)
+
+## Instalar
+
+Precisa de macOS 14+ e do **Claude Code** e/ou do **Codex** instalados (o app usa o login deles).
+
+**Pelo código** (precisa do Xcode ou das Command Line Tools):
+
+```sh
+git clone https://github.com/ChaconLucas/contas-ia.git
+cd contas-ia
+./build.sh
+```
+
+Instala em `/Applications/Contas IA.app`.
+
+**Pronto (zip)**: baixe `ContasIA-macOS.zip` em [Releases](../../releases), descompacte em Aplicativos e, como o app não é assinado pela Apple, libere uma vez:
+
+```sh
+xattr -dr com.apple.quarantine "/Applications/Contas IA.app"
+```
+
+## Como funciona
+
+- **Conta principal**: a que já está logada no Claude Code (`~/.claude`) e no Codex (`~/.codex`). Aparece sozinha.
+- **Contas extras**: em **+ Conta**, dê um nome e entre no navegador. O app roda o login oficial (`claude auth login` / `codex login`) numa pasta só daquela conta (`~/.claude-contas/<nome>` ou `~/.codex-contas/<nome>`), então nada mexe no seu login principal.
+  Dica: se o navegador já estiver logado em outra conta, saia antes ou use uma janela anônima.
+- **Abrir o Claude Code / Codex numa conta**: menu **⋯** do cartão. Abre o Terminal já com aquela conta.
+- O uso é lido a cada minuto. O histórico fica em `~/Library/Application Support/ContasIA/`.
+- Modo demonstração (dados falsos, para prints): `open -n --env CONTAS_IA_DEMO=1 "/Applications/Contas IA.app"`.
+
+## Privacidade e avisos
+
+- Os logins ficam onde o Claude Code e o Codex já guardam (Chaves do macOS / `auth.json`). Os tokens só vão para a Anthropic e a OpenAI.
+- Contas extras paradas têm o login renovado pelo app (o token vence em horas), e o login novo é gravado no mesmo lugar.
+- **Não oficial.** Usa os mesmos endereços que o Claude Code e o Codex usam para mostrar o uso (`api/oauth/usage`, `backend-api/wham/usage`). Para ler os resets do Claude, a leitura se identifica como o Claude Code. Isso pode mudar ou parar de funcionar a qualquer momento. Sem vínculo com a Anthropic nem com a OpenAI.
+
+---
+
+## English
+
+**Contas IA** is a macOS app (SwiftUI) that shows live usage limits for several **Claude** (Claude Code) and **ChatGPT** (Codex) accounts side by side:
+
+- which account to use now, status (free / almost full / exhausted, and when it comes back)
+- 5-hour and weekly rings with countdowns, pace projection, per-model weekly limits
+- limit resets you have (Claude grants, ChatGPT reset credits); **Use…** opens Claude Code for that account with `/limit-reset`
+- daily usage chart, notifications at 80% / 95% / reset, menu bar summary
+
+Install: `git clone` + `./build.sh` (macOS 14+, Xcode or Command Line Tools), or the zip from Releases (`xattr -dr com.apple.quarantine "/Applications/Contas IA.app"`). Extra accounts sign in with the official `claude auth login` / `codex login`, each in its own config folder. Unofficial: relies on the same usage endpoints Claude Code and Codex use, and may break. Not affiliated with Anthropic or OpenAI. MIT license.

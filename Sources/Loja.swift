@@ -1,0 +1,359 @@
+import Foundation
+import UserNotifications
+
+/// Uma leitura guardada para o histórico.
+struct Amostra: Codable, Hashable {
+    let t: Date
+    let h5: Double?
+    let sem: Double?
+}
+
+let DEMO = ProcessInfo.processInfo.environment["CONTAS_IA_DEMO"] != nil
+let ARQ_HISTORICO: URL = {
+    let pasta = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("ContasIA")
+    try? FileManager.default.createDirectory(at: pasta, withIntermediateDirectories: true)
+    return pasta.appendingPathComponent(DEMO ? "historico-demo.json" : "historico.json")
+}()
+
+@MainActor
+final class Loja: ObservableObject {
+    @Published var contas: [Conta] = []
+    @Published var estados: [String: Estado] = [:]
+    @Published var login: LoginEmCurso?
+    @Published var historico: [String: [Amostra]] = [:]
+    private var jaLidas = Set<String>()
+
+    private var perfis: [String: Perfil] = [:]
+    private var lidas: [String: Date] = [:]
+    private var lendo = Set<String>()
+    private var avisados = Set<String>()
+
+    init() {
+        if DEMO { demonstracao(); return }
+        if let d = try? Data(contentsOf: ARQ_HISTORICO), let h = try? JSONDecoder().decode([String: [Amostra]].self, from: d) { historico = h }
+        carregarContas()
+        if Bundle.main.bundleIdentifier != nil {
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        }
+        atualizar()
+        Task { [weak self] in
+            while true {
+                try? await Task.sleep(for: .seconds(60))
+                self?.atualizar()
+            }
+        }
+        Task { [weak self] in
+            while true {
+                try? await Task.sleep(for: .seconds(5))
+                self?.verResets()
+            }
+        }
+    }
+
+    func contas(de s: Servico) -> [Conta] { contas.filter { $0.servico == s } }
+
+    func carregarContas() {
+        var lista: [Conta] = []
+        for s in Servico.allCases {
+            lista.append(Conta(servico: s, chave: "principal", nome: "Principal", dir: nil))
+            try? FileManager.default.createDirectory(atPath: s.pasta, withIntermediateDirectories: true)
+            for n in ((try? FileManager.default.contentsOfDirectory(atPath: s.pasta)) ?? []).sorted() {
+                let dir = s.pasta + "/" + n
+                var isDir: ObjCBool = false
+                guard !n.hasPrefix("."), FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else { continue }
+                var nome = n
+                if let d = FileManager.default.contents(atPath: dir + "/painel.json"),
+                   let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let s = j["nome"] as? String { nome = s }
+                lista.append(Conta(servico: s, chave: n, nome: nome, dir: dir))
+            }
+        }
+        if lista != contas { contas = lista }
+    }
+
+    /// Lê o uso de cada conta: no máximo 1x por minuto, ou a cada 15 s quando você pede (3 s se deu erro).
+    func atualizar(forcar: Bool = false) {
+        if DEMO { return }
+        carregarContas()
+        for c in contas where !lendo.contains(c.id) {
+            let minimo: TimeInterval = forcar ? (estados[c.id]?.erro != nil ? 3 : 15) : 55
+            if let l = lidas[c.id], Date().timeIntervalSince(l) < minimo { continue }
+            lendo.insert(c.id)
+            lidas[c.id] = Date()
+            Task { await ler(c) }
+        }
+    }
+
+    private func ler(_ c: Conta) async {
+        if c.servico == .claude, perfis[c.id] == nil, let p = await lerPerfilClaude(c) { perfis[c.id] = p }
+        var e = await lerUso(c)
+        if let p = perfis[c.id] {
+            e.email = p.email
+            e.org = p.org
+            e.plano = p.plano ?? e.plano
+        }
+        if e.erro != nil, let velho = estados[c.id], !velho.janelas.isEmpty {
+            var v = velho
+            v.erro = e.erro
+            v.precisaEntrar = e.precisaEntrar
+            v.antigo = true
+            e = v
+        }
+        estados[c.id] = e
+        lendo.remove(c.id)
+        if e.erro == nil {
+            guardar(c, e)
+            avisarLimite(c, e)
+        }
+        jaLidas.insert(c.id)
+    }
+
+    /// Guarda uma amostra a cada 5 min (ou quando o número muda), por 30 dias.
+    private func guardar(_ c: Conta, _ e: Estado) {
+        let a = Amostra(t: Date(), h5: e.janelas.first?.pct, sem: e.janelas.dropFirst().first?.pct)
+        var lista = historico[c.id] ?? []
+        if let u = lista.last, a.t.timeIntervalSince(u.t) < 300, u.h5 == a.h5, u.sem == a.sem { return }
+        lista.append(a)
+        lista.removeAll { a.t.timeIntervalSince($0.t) > 30 * 86_400 }
+        historico[c.id] = lista
+        if let d = try? JSONEncoder().encode(historico) { try? d.write(to: ARQ_HISTORICO, options: .atomic) }
+    }
+
+    /// Avisa uma vez por janela quando passa de 80% e de 95%. Na primeira leitura só marca, sem avisar.
+    private func avisarLimite(_ c: Conta, _ e: Estado) {
+        for w in e.janelas.prefix(2) {
+            guard let r = w.resetsAt, r > Date() else { continue }
+            for limiar in [80.0, 95.0] where w.pct >= limiar {
+                let k = "\(c.id):\(w.id):\(Int(r.timeIntervalSince1970 / 600)):\(Int(limiar))"
+                if avisados.insert(k).inserted, jaLidas.contains(c.id) {
+                    avisar("\(c.servico.nome) · \(c.nome): \(Int(w.pct.rounded()))% \(w.rotulo == "5 horas" ? "das 5 horas" : "da semana")",
+                           limiar >= 95 ? "Quase no fim. Reseta \(hora(r))." : "Passou de 80%. Reseta \(hora(r)).")
+                }
+            }
+        }
+    }
+
+    /// Consumo por dia: quanto o % da semana subiu em cada dia (as quedas do reset não contam).
+    func consumoPorDia(_ c: Conta, dias: Int = 7) -> [(dia: Date, pct: Double)] {
+        let cal = Calendar.current
+        let hoje = cal.startOfDay(for: Date())
+        var porDia: [Date: Double] = [:]
+        let lista = (historico[c.id] ?? []).filter { $0.sem != nil }
+        for (a, b) in zip(lista, lista.dropFirst()) {
+            guard let x = a.sem, let y = b.sem, y > x else { continue }
+            porDia[cal.startOfDay(for: b.t), default: 0] += y - x
+        }
+        return (0..<dias).reversed().compactMap { cal.date(byAdding: .day, value: -$0, to: hoje) }.map { ($0, porDia[$0] ?? 0) }
+    }
+
+    var temHistorico: Bool { historico.values.contains { $0.count > 1 } }
+
+    // MARK: - Demonstração (CONTAS_IA_DEMO=1): dados falsos, para prints
+
+    private func demonstracao() {
+        let agora = Date()
+        func j(_ id: String, _ rot: String, _ p: Double, _ h: Double, _ dur: Double, _ nc: Bool = false) -> Janela {
+            Janela(id: id, rotulo: rot, pct: p, resetsAt: nc ? nil : agora.addingTimeInterval(h * 3600), naoComecou: nc, duracao: dur)
+        }
+        let c = [Conta(servico: .claude, chave: "principal", nome: "Principal", dir: nil),
+                 Conta(servico: .claude, chave: "trabalho", nome: "Trabalho", dir: "/demo"),
+                 Conta(servico: .claude, chave: "reserva", nome: "Reserva", dir: "/demo"),
+                 Conta(servico: .chatgpt, chave: "principal", nome: "Principal", dir: nil),
+                 Conta(servico: .chatgpt, chave: "pessoal", nome: "Pessoal", dir: "/demo")]
+        contas = c
+        let fable = ResetLimite(id: "f", nome: "Reset do Fable", restantes: 1, total: 1, ate: agora.addingTimeInterval(90 * 86_400), usavelAgora: true, tipo: "fable")
+        let full = ResetLimite(id: "u", nome: "Reset completo (5h + semana)", restantes: 0, total: 1, ate: agora.addingTimeInterval(6 * 86_400), usavelAgora: false, tipo: "full")
+        var e = Estado(email: "voce@exemplo.com", plano: "max", tier: "default_claude_max_5x",
+                       janelas: [j("s", "5 horas", 82, 2.3, 18_000), j("w", "Semana", 71, 70, 604_800), j("f", "Semana · Fable", 12, 70, 604_800)])
+        e.resets = [full, fable]; e.lidoEm = agora; estados[c[0].id] = e
+        e = Estado(email: "trabalho@exemplo.com", plano: "team", tier: "default_claude_max_5x",
+                   janelas: [j("s", "5 horas", 0, 0, 18_000, true), j("w", "Semana", 100, 30, 604_800), j("f", "Semana · Fable", 50, 30, 604_800)])
+        e.resets = [full, fable]; e.lidoEm = agora; estados[c[1].id] = e
+        e = Estado(email: "reserva@exemplo.com", plano: "pro", janelas: [j("s", "5 horas", 34, 3.1, 18_000), j("w", "Semana", 22, 140, 604_800)])
+        e.lidoEm = agora; estados[c[2].id] = e
+        e = Estado(email: "voce@exemplo.com", plano: "plus", janelas: [j("p", "5 horas", 18, 4, 18_000), j("q", "Semana", 9, 120, 604_800)])
+        e.resetsDisponiveis = 2; e.resetsUsaveis = 0; e.lidoEm = agora; estados[c[3].id] = e
+        e = Estado(email: "pessoal@exemplo.com", plano: "pro", janelas: [j("p", "5 horas", 0, 5, 18_000, true), j("q", "Semana", 0, 168, 604_800, true)])
+        e.lidoEm = agora; estados[c[4].id] = e
+        let dias: [[Double]] = [[9, 14, 6, 11, 18, 7, 6], [20, 25, 15, 30, 10, 0, 0], [3, 0, 5, 4, 2, 6, 2], [1, 2, 0, 3, 1, 1, 1], [0, 0, 0, 0, 0, 0, 0]]
+        for (i, conta) in c.enumerated() {
+            var soma = 0.0
+            historico[conta.id] = dias[i].enumerated().flatMap { k, v -> [Amostra] in
+                let t = Calendar.current.date(byAdding: .day, value: k - 6, to: agora)!
+                defer { soma += v }
+                return [Amostra(t: t.addingTimeInterval(-3600), h5: nil, sem: soma), Amostra(t: t, h5: nil, sem: soma + v)]
+            }
+        }
+    }
+
+    var ultimaLeitura: Date? { estados.values.compactMap(\.lidoEm).max() }
+
+    /// A conta com mais folga agora (menor entre o 5h e a semana), fora as esgotadas.
+    func melhor(_ s: Servico, agora: Date = Date()) -> Conta? {
+        contas(de: s).filter { c in
+            guard let e = estados[c.id], !e.janelas.isEmpty, e.erro == nil || e.antigo else { return false }
+            return !e.esgotada(em: agora)
+        }.min { folga($0, agora) < folga($1, agora) }
+    }
+
+    private func folga(_ c: Conta, _ agora: Date) -> Double {
+        (estados[c.id]?.janelas.prefix(2) ?? []).map { ($0.resetsAt ?? .distantFuture) <= agora ? 0 : $0.pct }.max() ?? 100
+    }
+
+    private func verResets() {
+        var algum = false
+        for c in contas {
+            for w in estados[c.id]?.janelas ?? [] where w.pct > 0 {
+                guard let r = w.resetsAt, r <= Date() else { continue }
+                if avisados.insert("\(c.id):\(w.id):\(r.timeIntervalSince1970)").inserted {
+                    algum = true
+                    avisar("Resetou: \(c.servico.nome) · \(c.nome)", "\(w.rotulo) voltou a 0%.")
+                }
+            }
+        }
+        if algum {
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(5))
+                self?.atualizar(forcar: true)
+            }
+        }
+    }
+
+    private func avisar(_ titulo: String, _ texto: String) {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        let c = UNMutableNotificationContent()
+        c.title = titulo
+        c.body = texto
+        c.sound = .default
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
+    }
+
+    // MARK: - Contas
+
+    func adicionar(nome: String, servico: Servico) {
+        let base = nome.folding(options: .diacriticInsensitive, locale: nil).lowercased()
+            .replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        guard !base.isEmpty, base != "principal" else { return }
+        var chave = String(base.prefix(30)), n = 2
+        while FileManager.default.fileExists(atPath: servico.pasta + "/" + chave) { chave = "\(base.prefix(27))-\(n)"; n += 1 }
+        let dir = servico.pasta + "/" + chave
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        if let d = try? JSONSerialization.data(withJSONObject: ["nome": String(nome.prefix(40))]) {
+            FileManager.default.createFile(atPath: dir + "/painel.json", contents: d)
+        }
+        carregarContas()
+        if let c = contas.first(where: { $0.servico == servico && $0.chave == chave }) { entrar(c) }
+    }
+
+    func entrar(_ c: Conta) {
+        login?.cancelar()
+        let l = LoginEmCurso(conta: c)
+        login = l
+        l.iniciar { [weak self] ok in
+            guard let self else { return }
+            self.perfis[c.id] = nil
+            self.lidas[c.id] = nil
+            self.atualizar(forcar: true)
+            if ok {
+                Task {
+                    try? await Task.sleep(for: .seconds(1.2))
+                    if self.login === l { self.login = nil }
+                }
+            }
+        }
+    }
+
+    func remover(_ c: Conta) async {
+        guard let dir = c.dir else { return }
+        if let (exe, args) = c.comandoSair { _ = await rodar(exe, args, env: c.ambiente) }
+        if c.servico == .claude {
+            _ = await rodar("/usr/bin/security", ["delete-generic-password", "-a", USUARIO, "-s", c.itemDasChaves])
+        }
+        try? FileManager.default.removeItem(atPath: dir)
+        estados[c.id] = nil
+        perfis[c.id] = nil
+        lidas[c.id] = nil
+        carregarContas()
+    }
+
+    /// Barra de menus: o 5h da principal de cada um.
+    var rotuloBarra: String {
+        let partes = Servico.allCases.compactMap { s -> String? in
+            guard let p = estados["\(s.rawValue):principal"]?.pct5h() else { return nil }
+            return "\(s == .claude ? "C" : "G") \(Int(p.rounded()))%"
+        }
+        return partes.isEmpty ? "IA" : partes.joined(separator: " · ")
+    }
+}
+
+/// O login oficial (`claude auth login` / `codex login`) rodando por baixo: abre o navegador e espera você terminar.
+@MainActor
+final class LoginEmCurso: ObservableObject, Identifiable {
+    let id = UUID()
+    let conta: Conta
+    @Published var url: URL?
+    @Published var acabou = false
+    @Published var deuCerto = false
+    @Published var mensagem = "Abrindo o navegador…"
+    @Published var detalhe = ""
+
+    private let processo = Process()
+    private let entrada = Pipe()
+    private var texto = ""
+
+    init(conta: Conta) { self.conta = conta }
+
+    func iniciar(aoTerminar: @escaping @MainActor (Bool) -> Void) {
+        guard let (exe, args) = conta.comandoEntrar else {
+            acabou = true
+            mensagem = "Não achei o \(conta.servico.ferramenta) instalado neste Mac."
+            return
+        }
+        processo.executableURL = URL(fileURLWithPath: exe)
+        processo.arguments = args
+        processo.environment = ambienteLimpo(conta.ambiente)
+        let saida = Pipe()
+        processo.standardOutput = saida
+        processo.standardError = saida
+        processo.standardInput = entrada
+        saida.fileHandleForReading.readabilityHandler = { [weak self] h in
+            let s = String(decoding: h.availableData, as: UTF8.self)
+            guard !s.isEmpty else { return }
+            Task { @MainActor in self?.receber(s) }
+        }
+        processo.terminationHandler = { [weak self] p in
+            let ok = p.terminationStatus == 0
+            saida.fileHandleForReading.readabilityHandler = nil
+            Task { @MainActor in
+                guard let self else { return }
+                self.acabou = true
+                self.deuCerto = ok
+                self.mensagem = ok ? "Pronto! Conta conectada." : "O login não terminou."
+                aoTerminar(ok)
+            }
+        }
+        do { try processo.run() } catch {
+            acabou = true
+            mensagem = "Não consegui abrir o \(conta.servico.ferramenta)."
+        }
+    }
+
+    private func receber(_ s: String) {
+        texto += s
+        if url == nil, let r = texto.range(of: #"https://[^\s]+"#, options: .regularExpression) {
+            url = URL(string: String(texto[r]))
+            mensagem = "Termine o login no navegador. Esta janela fecha sozinha."
+        }
+        let linhas = texto.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        detalhe = linhas.last ?? ""
+    }
+
+    func enviar(codigo: String) {
+        let c = codigo.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !c.isEmpty else { return }
+        entrada.fileHandleForWriting.write(Data((c + "\n").utf8))
+        mensagem = "Conferindo o código…"
+    }
+
+    func cancelar() { if processo.isRunning { processo.terminate() } }
+}
