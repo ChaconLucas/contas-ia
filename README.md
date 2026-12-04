@@ -2,7 +2,7 @@
 
 # Contas IA
 
-App para Mac que mostra, ao vivo, os limites de **várias contas do Claude e do ChatGPT** ao mesmo tempo: uso das 5 horas e da semana, quando cada um reseta, quais resets de limite você tem guardados e qual conta usar agora.
+App para Mac que mostra, ao vivo, os limites de **várias contas do Claude e do ChatGPT** (e de Gemini, Copilot, Cursor, GLM, Kimi, MiniMax, OpenRouter, Amp e Droid) ao mesmo tempo: uso das 5 horas e da semana, quando cada um reseta, quais resets de limite você tem guardados e qual conta usar agora.
 
 *A macOS app that shows live usage limits (5-hour and weekly) for several Claude and ChatGPT accounts at once. [English below](#english).*
 
@@ -21,6 +21,19 @@ App para Mac que mostra, ao vivo, os limites de **várias contas do Claude e do 
 - Na **barra de menus**: o uso das 5h da conta principal de cada serviço (`C 75% · G 12%`).
 
 ![Consumo por dia](docs/historico.png)
+
+## Outras IAs
+
+Em **+ Conta → Outras IAs**:
+
+| IA | Como entra | Várias contas |
+|---|---|---|
+| **Gemini** (Gemini CLI) | o app abre o Terminal com o `gemini` de uma pasta só daquela conta (`GEMINI_CLI_HOME`); você entra com a conta Google no navegador | sim. O Google só mostra a cota para contas Workspace e Code Assist |
+| **Copilot** | uma conta que o GitHub CLI (`gh`) já tem, ou "Entrar com outra conta" (o app abre o GitHub com o código já copiado e devolve o `gh` para a conta que você usava) | sim |
+| **Cursor** | a conta logada no app do Cursor | uma (a do Cursor) |
+| **GLM (Z.ai), Kimi, MiniMax, OpenRouter, Amp, Droid (Factory)** | cola a chave de API (fica nas Chaves do Mac) | sim, uma chave por conta |
+
+Formatos conferidos no código aberto do [CodexBar](https://github.com/steipete/CodexBar). Copilot testado com conta de verdade; as outras seguem os mesmos formatos e mostram o erro no cartão se algo mudar.
 
 ## Instalar
 
@@ -56,7 +69,7 @@ xattr -dr com.apple.quarantine "/Applications/Contas IA.app"
 
 ## Testes
 
-`./Tests/troca.sh` testa a troca de conta (ida, volta e a renovação do login no meio) e `./Tests/statusline.sh` a statusline (sem perder a que você já tinha), num ambiente separado, sem tocar no seu login nem no seu `~/.claude`.
+`./Tests/outras.sh` testa as outras IAs (Copilot de verdade pelo `gh`, chave falsa para os erros). `./Tests/troca.sh` testa a troca de conta (ida, volta e a renovação do login no meio) e `./Tests/statusline.sh` a statusline (sem perder a que você já tinha), num ambiente separado, sem tocar no seu login nem no seu `~/.claude`.
 
 ## Privacidade e avisos
 
@@ -74,6 +87,7 @@ xattr -dr com.apple.quarantine "/Applications/Contas IA.app"
 - 5-hour and weekly rings with countdowns, pace projection, per-model weekly limits
 - limit resets you have (Claude grants, ChatGPT reset credits); **Use…** opens Claude Code for that account with `/limit-reset`
 - daily usage chart, notifications at 80% / 95% / reset, menu bar summary
+- other AIs: Gemini CLI (one folder per account), Copilot (gh accounts), Cursor, and API-key ones (Z.ai GLM, Kimi, MiniMax, OpenRouter, Amp, Factory Droid)
 - **Switch** (Claude): does what `/login` does, so every terminal uses that account; the current login is saved first, so switching back is one click
 
 Install: `git clone` + `./build.sh` (macOS 14+, Xcode or Command Line Tools), or the zip from Releases (`xattr -dr com.apple.quarantine "/Applications/Contas IA.app"`). Extra accounts sign in with the official `claude auth login` / `codex login`, each in its own config folder. Unofficial: relies on the same usage endpoints Claude Code and Codex use, and may break. Not affiliated with Anthropic or OpenAI. MIT license.

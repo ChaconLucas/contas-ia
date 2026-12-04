@@ -42,11 +42,61 @@ let PATH_ENV: String = {
 }()
 
 enum Servico: String, CaseIterable, Identifiable {
-    case claude, chatgpt
+    case claude, chatgpt, gemini, copilot, cursor, zai, kimi, minimax, openrouter, amp, factory
     var id: String { rawValue }
-    var nome: String { self == .claude ? "Claude" : "ChatGPT" }
-    var ferramenta: String { self == .claude ? "Claude Code" : "Codex" }
-    var pasta: String { (RAIZ_TESTE ?? HOME) + (self == .claude ? "/.claude-contas" : "/.codex-contas") }
+
+    var nome: String {
+        switch self {
+        case .claude: "Claude"
+        case .chatgpt: "ChatGPT"
+        case .gemini: "Gemini"
+        case .copilot: "Copilot"
+        case .cursor: "Cursor"
+        case .zai: "GLM (Z.ai)"
+        case .kimi: "Kimi"
+        case .minimax: "MiniMax"
+        case .openrouter: "OpenRouter"
+        case .amp: "Amp"
+        case .factory: "Droid (Factory)"
+        }
+    }
+    var ferramenta: String {
+        switch self {
+        case .claude: "Claude Code"
+        case .chatgpt: "Codex"
+        case .gemini: "Gemini CLI"
+        case .copilot: "GitHub CLI"
+        case .cursor: "Cursor"
+        default: "chave de API"
+        }
+    }
+    /// Quem responde pelo uso (para as mensagens de erro).
+    var empresa: String {
+        switch self {
+        case .claude: "Anthropic"
+        case .chatgpt: "OpenAI"
+        case .gemini: "Google"
+        case .copilot: "GitHub"
+        default: nome
+        }
+    }
+
+    /// Como a conta entra: pasta própria (login oficial), conta do GitHub CLI, app instalado ou chave de API.
+    enum Acesso { case pasta, github, app, chave }
+    var acesso: Acesso {
+        switch self {
+        case .claude, .chatgpt, .gemini: .pasta
+        case .copilot: .github
+        case .cursor: .app
+        default: .chave
+        }
+    }
+    /// Claude e ChatGPT aparecem sempre; as outras só depois de adicionadas.
+    var sempreVisivel: Bool { self == .claude || self == .chatgpt }
+
+    var pasta: String {
+        (RAIZ_TESTE ?? HOME) + (self == .claude ? "/.claude-contas" : self == .chatgpt ? "/.codex-contas" : "/.gemini-contas")
+    }
 }
 
 struct Conta: Identifiable, Hashable {
@@ -62,13 +112,20 @@ struct Conta: Identifiable, Hashable {
 
     var id: String { "\(servico.rawValue):\(chave)" }
     var extra: Bool { dir != nil }
+    /// Dá para tirar do app (contas extras com pasta e as de Copilot, Cursor e chave).
+    var removivel: Bool { dir != nil || servico.acesso != .pasta }
 
     /// Login padrão do Claude Code (Chaves "Claude Code-credentials" + ~/.claude.json).
     static let padraoClaude = Conta(servico: .claude, chave: "principal", nome: "", dir: nil)
 
     var ambiente: [String: String] {
         guard let dir, !ativa else { return [:] }
-        return [servico == .claude ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME": dir]
+        switch servico {
+        case .claude: return ["CLAUDE_CONFIG_DIR": dir]
+        case .chatgpt: return ["CODEX_HOME": dir]
+        case .gemini: return ["GEMINI_CLI_HOME": dir]
+        default: return [:]
+        }
     }
 
     /// Claude: o mesmo nome que o Claude Code dá ao item das Chaves (sha256 da pasta, 8 letras).
@@ -81,11 +138,23 @@ struct Conta: Identifiable, Hashable {
     /// ChatGPT: onde o Codex guarda o login.
     var arquivoCodex: String { (dir ?? HOME + "/.codex") + "/auth.json" }
 
+    /// Gemini: onde o CLI guarda o login.
+    var arquivoGemini: String { (dir ?? HOME) + "/.gemini/oauth_creds.json" }
+
     var comandoEntrar: (String, [String])? {
-        servico == .claude ? (CLAUDE, ["auth", "login"]) : CODEX.map { ($0, ["login"]) }
+        switch servico {
+        case .claude: (CLAUDE, ["auth", "login"])
+        case .chatgpt: CODEX.map { ($0, ["login"]) }
+        case .copilot: GH.map { ($0, ["auth", "login", "-h", "github.com", "-w"]) }
+        default: nil
+        }
     }
     var comandoSair: (String, [String])? {
-        servico == .claude ? (CLAUDE, ["auth", "logout"]) : CODEX.map { ($0, ["logout"]) }
+        switch servico {
+        case .claude: (CLAUDE, ["auth", "logout"])
+        case .chatgpt: CODEX.map { ($0, ["logout"]) }
+        default: nil
+        }
     }
 }
 
@@ -198,7 +267,11 @@ private func pedir(_ req: URLRequest) async throws -> (Int, Data) {
 
 func lerUso(_ c: Conta) async -> Estado {
     do {
-        return c.servico == .claude ? try await usoClaude(c) : try await usoChatGPT(c)
+        switch c.servico {
+        case .claude: return try await usoClaude(c)
+        case .chatgpt: return try await usoChatGPT(c)
+        default: return try await usoOutra(c)
+        }
     } catch let f as Falha {
         var e = Estado()
         e.erro = f.msg
@@ -206,7 +279,7 @@ func lerUso(_ c: Conta) async -> Estado {
         return e
     } catch {
         var e = Estado()
-        e.erro = "Sem conexão com a \(c.servico == .claude ? "Anthropic" : "OpenAI")."
+        e.erro = "Sem conexão com \(c.servico.empresa)."
         return e
     }
 }
@@ -324,7 +397,7 @@ private func usoClaude(_ conta: Conta) async throws -> Estado {
 }
 
 private func conferir(_ code: Int, _ c: Conta) throws {
-    let quem = c.servico == .claude ? "Anthropic" : "OpenAI"
+    let quem = c.servico.empresa
     switch code {
     case 200: return
     case 401: throw Falha(c.extra ? "O login venceu: entre de novo." : "Login vencido: use o \(c.servico.ferramenta) uma vez.", precisaEntrar: c.extra)

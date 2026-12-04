@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import UserNotifications
 
 /// Uma leitura guardada para o histórico.
@@ -69,12 +70,29 @@ final class Loja: ObservableObject {
 
     func contas(de s: Servico) -> [Conta] { contas.filter { $0.servico == s } }
 
+    /// Claude e ChatGPT sempre; as outras IAs só quando têm conta.
+    var servicosVisiveis: [Servico] { Servico.allCases.filter { s in s.sempreVisivel || contas.contains { $0.servico == s } } }
+
+    /// Conta de chave de API cuja chave está sendo trocada (abre o formulário).
+    @Published var editandoChave: Conta?
+
     func carregarContas() {
         var lista: [Conta] = []
+        let salvas = lerContasSalvas()
         for s in Servico.allCases {
+            // Copilot, Cursor e chaves de API: a lista guardada pelo app.
+            guard s.acesso == .pasta else {
+                for cs in salvas where cs.servico == s.rawValue { lista.append(Conta(servico: s, chave: cs.chave, nome: cs.nome, dir: nil)) }
+                continue
+            }
             try? FileManager.default.createDirectory(atPath: s.pasta, withIntermediateDirectories: true)
             if s == .chatgpt {
                 lista.append(Conta(servico: s, chave: "principal", nome: "Principal", dir: nil))
+            } else if s == .gemini {
+                // O Gemini CLI deste Mac (~/.gemini), se já tiver login.
+                if FileManager.default.fileExists(atPath: HOME + "/.gemini/oauth_creds.json") {
+                    lista.append(Conta(servico: s, chave: "principal", nome: "Principal", dir: nil))
+                }
             } else if ativaClaude == nil {
                 // O login padrão ainda não tem pasta (antes da primeira troca, é a principal).
                 let temPasta = FileManager.default.fileExists(atPath: s.pasta + "/principal")
@@ -122,7 +140,7 @@ final class Loja: ObservableObject {
             let bloqueios = falhas429[c.id] ?? 0
             // Claude: a conta em uso vem da statusline (de graça); as paradas não mudam sozinhas,
             // então a Anthropic só é consultada a cada 30 min (resets, Fable). ChatGPT: a cada 5 min.
-            let normal: TimeInterval = c.servico == .chatgpt ? 295 : (c.ativa && !temStatusline ? 295 : 1795)
+            let normal: TimeInterval = c.servico != .claude ? 295 : (c.ativa && !temStatusline ? 295 : 1795)
             let minimo: TimeInterval = bloqueios > 0 ? min(1800, 180 * pow(2, Double(bloqueios - 1)))
                 : forcar ? (estados[c.id]?.erro != nil ? 30 : 60) : normal
             if let l = lidas[c.id], Date().timeIntervalSince(l) < minimo { continue }
@@ -306,8 +324,89 @@ final class Loja: ObservableObject {
         if let d = try? JSONSerialization.data(withJSONObject: ["nome": String(nome.prefix(40))]) {
             FileManager.default.createFile(atPath: dir + "/painel.json", contents: d)
         }
+        if servico == .gemini { prepararPastaGemini(dir) }
         carregarContas()
         if let c = contas.first(where: { $0.servico == servico && $0.chave == chave }) { entrar(c) }
+    }
+
+    // MARK: - Contas sem pasta (Copilot, Cursor, chaves de API)
+
+    private func salvar(_ servico: Servico, chave: String, nome: String) {
+        var l = lerContasSalvas().filter { !($0.servico == servico.rawValue && $0.chave == chave) }
+        l.append(ContaSalva(servico: servico.rawValue, chave: chave, nome: String(nome.prefix(40))))
+        gravarContasSalvas(l)
+        carregarContas()
+        lidas["\(servico.rawValue):\(chave)"] = nil
+        atualizar(forcar: true)
+    }
+
+    /// Conta de chave de API: a chave vai para as Chaves do Mac; a lista só guarda o nome.
+    func adicionarChave(servico: Servico, nome: String, chaveAPI: String) {
+        let base = nome.folding(options: .diacriticInsensitive, locale: nil).lowercased()
+            .replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        let usadas = Set(lerContasSalvas().filter { $0.servico == servico.rawValue }.map(\.chave))
+        var chave = base.isEmpty ? "conta" : String(base.prefix(30)), n = 2
+        while usadas.contains(chave) { chave = "\(base.prefix(27))-\(n)"; n += 1 }
+        ChavesAPI.gravar("\(servico.rawValue):\(chave)", chaveAPI.trimmingCharacters(in: .whitespacesAndNewlines))
+        salvar(servico, chave: chave, nome: nome)
+    }
+
+    func trocarChave(_ c: Conta, para chaveAPI: String) {
+        ChavesAPI.gravar(c.id, chaveAPI.trimmingCharacters(in: .whitespacesAndNewlines))
+        estados[c.id]?.erro = nil
+        lidas[c.id] = nil
+        atualizar(forcar: true)
+    }
+
+    func adicionarCopilot(login: String, nome: String) { salvar(.copilot, chave: login, nome: nome.isEmpty ? login : nome) }
+
+    func adicionarCursor() { salvar(.cursor, chave: "cursor", nome: "Cursor deste Mac") }
+
+    /// Login de uma conta nova (ou de novo) no GitHub CLI. O gh deixa a conta nova como a ativa dele:
+    /// no fim, o app volta para a que estava, para não mudar o gh de quem já usa.
+    func entrarGitHub(nome: String) {
+        Task {
+            let antes = await contasGitHub()
+            let ativaAntes = antes.first(where: { $0.ativa })?.login
+            login?.cancelar()
+            let l = LoginEmCurso(conta: Conta(servico: .copilot, chave: "novo", nome: nome.isEmpty ? "GitHub" : nome, dir: nil))
+            login = l
+            l.iniciar { [weak self] ok in
+                guard let self else { return }
+                Task {
+                    let depois = await contasGitHub()
+                    let novos = depois.map(\.login).filter { n in !antes.contains { $0.login == n } }
+                    let alvo = novos.first ?? depois.first(where: { $0.ativa })?.login
+                    if let a = ativaAntes, depois.first(where: { $0.ativa })?.login != a, let GH {
+                        _ = await rodar(GH, ["auth", "switch", "-h", "github.com", "-u", a])
+                    }
+                    if ok, let alvo {
+                        self.adicionarCopilot(login: alvo, nome: nome.isEmpty ? alvo : nome)
+                        try? await Task.sleep(for: .seconds(1.2))
+                        if self.login === l { self.login = nil }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Gemini: o login acontece no Terminal (o CLI abre o navegador). O app espera o arquivo do login aparecer.
+    private func esperarLoginGemini(_ c: Conta) {
+        let arq = c.arquivoGemini
+        let antes = (try? FileManager.default.attributesOfItem(atPath: arq))?[.modificationDate] as? Date
+        Task { [weak self] in
+            for _ in 0..<200 {
+                try? await Task.sleep(for: .seconds(3))
+                let agora = (try? FileManager.default.attributesOfItem(atPath: arq))?[.modificationDate] as? Date
+                if let agora, agora != antes {
+                    self?.lidas[c.id] = nil
+                    self?.atualizar(forcar: true)
+                    self?.avisar("Gemini: \(c.nome) conectada", "Pode fechar o Terminal.")
+                    return
+                }
+            }
+        }
     }
 
     /// Há leitura recente da statusline (o Claude Code mandou o uso nos últimos 30 min)?
@@ -358,6 +457,18 @@ final class Loja: ObservableObject {
     }
 
     func entrar(_ c: Conta) {
+        switch c.servico.acesso {
+        case .github: entrarGitHub(nome: c.nome); return
+        case .chave: editandoChave = c; return
+        case .app:
+            NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/Cursor.app"))
+            return
+        case .pasta where c.servico == .gemini:
+            abrirFerramenta(c)
+            esperarLoginGemini(c)
+            return
+        case .pasta: break
+        }
         login?.cancelar()
         let l = LoginEmCurso(conta: c)
         login = l
@@ -376,6 +487,14 @@ final class Loja: ObservableObject {
     }
 
     func remover(_ c: Conta) async {
+        if c.servico.acesso != .pasta {
+            gravarContasSalvas(lerContasSalvas().filter { !($0.servico == c.servico.rawValue && $0.chave == c.chave) })
+            if c.servico.acesso == .chave { ChavesAPI.gravar(c.id, nil) }
+            estados[c.id] = nil
+            lidas[c.id] = nil
+            carregarContas()
+            return
+        }
         guard let dir = c.dir else { return }
         if let (exe, args) = c.comandoSair { _ = await rodar(exe, args, env: c.ambiente) }
         if c.servico == .claude {
@@ -390,7 +509,7 @@ final class Loja: ObservableObject {
 
     /// Barra de menus: o 5h da principal de cada um.
     var rotuloBarra: String {
-        let partes = Servico.allCases.compactMap { s -> String? in
+        let partes = [Servico.claude, .chatgpt].compactMap { s -> String? in
             guard let p = estados["\(s.rawValue):principal"]?.pct5h() else { return nil }
             return "\(s == .claude ? "C" : "G") \(Int(p.rounded()))%"
         }
@@ -408,6 +527,8 @@ final class LoginEmCurso: ObservableObject, Identifiable {
     @Published var deuCerto = false
     @Published var mensagem = "Abrindo o navegador…"
     @Published var detalhe = ""
+    /// GitHub: o código de uso único que vai na página do GitHub.
+    @Published var codigo: String?
 
     private let processo = Process()
     private let entrada = Pipe()
@@ -452,9 +573,20 @@ final class LoginEmCurso: ObservableObject, Identifiable {
 
     private func receber(_ s: String) {
         texto += s
+        if codigo == nil, let r = texto.range(of: #"[A-Z0-9]{4}-[A-Z0-9]{4}"#, options: .regularExpression) {
+            let c = String(texto[r])
+            codigo = c
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(c, forType: .string)
+        }
         if url == nil, let r = texto.range(of: #"https://[^\s]+"#, options: .regularExpression) {
             url = URL(string: String(texto[r]))
             mensagem = "Termine o login no navegador. Esta janela fecha sozinha."
+            // O gh não abre o navegador sozinho quando roda sem Terminal: o app abre.
+            if conta.servico == .copilot, let url {
+                mensagem = "Cole o código na página do GitHub (já está copiado) e autorize."
+                NSWorkspace.shared.open(url)
+            }
         }
         let linhas = texto.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         detalhe = linhas.last ?? ""

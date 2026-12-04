@@ -14,7 +14,21 @@ enum Cor {
     static let livre = Color(hex: 0x3DD68C)
     static let alerta = Color(hex: 0xF5B342)
     static let perigo = Color(hex: 0xF2545B)
-    static func de(_ s: Servico) -> Color { s == .claude ? Color(hex: 0xD97757) : Color(hex: 0x10A37F) }
+    static func de(_ s: Servico) -> Color {
+        switch s {
+        case .claude: Color(hex: 0xD97757)
+        case .chatgpt: Color(hex: 0x10A37F)
+        case .gemini: Color(hex: 0x4F8DF7)
+        case .copilot: Color(hex: 0xA371F7)
+        case .cursor: Color(hex: 0xC9C9D1)
+        case .zai: Color(hex: 0x3B82F6)
+        case .kimi: Color(hex: 0x22B8CF)
+        case .minimax: Color(hex: 0xF43F5E)
+        case .openrouter: Color(hex: 0x6366F1)
+        case .amp: Color(hex: 0xF34E3F)
+        case .factory: Color(hex: 0xF97316)
+        }
+    }
     static func uso(_ p: Double, _ s: Servico) -> Color { p >= 100 ? perigo : p >= 80 ? alerta : de(s) }
 }
 
@@ -55,12 +69,12 @@ struct Painel: View {
                     VStack(alignment: .leading, spacing: 30) {
                         cabecalho(ctx.date)
                         HStack(spacing: 14) {
-                            ForEach(Servico.allCases) { Destaque(servico: $0, agora: ctx.date) }
+                            ForEach([Servico.claude, .chatgpt]) { Destaque(servico: $0, agora: ctx.date) }
                         }
-                        ForEach(Servico.allCases) { s in
+                        ForEach(loja.servicosVisiveis) { s in
                             Secao(servico: s, agora: ctx.date, colunas: colunas) { novaConta = s }
                         }
-                        Text(DEMO ? "Modo demonstração: dados de exemplo." : "Os números vêm da própria Anthropic e da OpenAI (o mesmo que o Claude Code e o Codex mostram). Cada conta extra fica numa pasta própria; os logins não saem deste Mac.")
+                        Text(DEMO ? "Modo demonstração: dados de exemplo." : "Os números vêm de cada IA (o mesmo que o Claude Code, o Codex e as outras ferramentas mostram). Logins e chaves ficam neste Mac e só vão para a própria IA.")
                             .font(.caption).foregroundStyle(.tertiary)
                     }
                     .padding(.horizontal, 28).padding(.top, 34).padding(.bottom, 28)
@@ -72,6 +86,7 @@ struct Painel: View {
             Button("OK") { loja.erroTroca = nil }
         } message: { Text(loja.erroTroca ?? "") }
         .sheet(item: $novaConta) { s in NovaConta(servico: s) }
+        .sheet(item: $loja.editandoChave) { c in TrocarChave(conta: c) }
         .sheet(item: $loja.login) { l in TelaLogin(login: l) }
     }
 
@@ -106,7 +121,13 @@ struct Painel: View {
                     .help("Liga a statusline do app: a conta em uso passa a ser lida a cada mensagem do Claude Code, sem pedir à Anthropic (que limita essas leituras). A statusline que você já tem continua funcionando.")
             }
             Menu {
-                ForEach(Servico.allCases) { s in Button("Conta do \(s.nome)") { novaConta = s } }
+                ForEach([Servico.claude, .chatgpt]) { s in Button("Conta do \(s.nome)") { novaConta = s } }
+                Divider()
+                Section("Outras IAs") {
+                    ForEach(Servico.allCases.filter { !$0.sempreVisivel }) { s in
+                        Button { novaConta = s } label: { Label(s.nome, systemImage: Simbolo.icone(s)) }
+                    }
+                }
             } label: {
                 Label("Conta", systemImage: "plus").font(.system(size: 13, weight: .semibold))
             }
@@ -178,7 +199,7 @@ struct ConsumoPorDia: View {
     var body: some View {
         let contas = loja.contas(de: servico).filter { (loja.historico[$0.id]?.count ?? 0) > 1 }
         let linhas = contas.flatMap { c in loja.consumoPorDia(c).map { (conta: c.nome, dia: $0.dia, pct: $0.pct) } }
-        if !contas.isEmpty {
+        if !contas.isEmpty, linhas.contains(where: { $0.pct > 0 }) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text("CONSUMO DA SEMANA POR DIA").font(.system(size: 10.5, weight: .semibold)).tracking(0.6).foregroundStyle(.tertiary)
@@ -220,7 +241,7 @@ struct Secao: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(servico.nome).font(.system(size: 20, weight: .bold, design: .rounded))
-                Text("pelo \(servico.ferramenta)").font(.callout).foregroundStyle(.tertiary)
+                Text(servico.acesso == .chave ? "por chave de API" : "pelo \(servico.ferramenta)").font(.callout).foregroundStyle(.tertiary)
                 Text("\(contas.count) \(contas.count == 1 ? "conta" : "contas")" + (esgotadas > 0 ? " · \(esgotadas) esgotada\(esgotadas > 1 ? "s" : "")" : ""))
                     .font(.callout).foregroundStyle(.secondary)
                 Spacer()
@@ -245,7 +266,7 @@ struct Secao: View {
                     }
                 }
             }
-            ConsumoPorDia(servico: servico)
+            if servico.sempreVisivel { ConsumoPorDia(servico: servico) }
         }
     }
 }
@@ -391,7 +412,10 @@ struct Cartao: View {
                     Label(c, systemImage: "plus.circle").font(.caption).foregroundStyle(.secondary)
                 }
                 if e?.precisaEntrar == true {
-                    Button { loja.entrar(conta) } label: { Text("Entrar no \(conta.servico.nome)").frame(maxWidth: .infinity) }
+                    Button { loja.entrar(conta) } label: {
+                        Text(conta.servico.acesso == .chave ? "Colar a chave de novo" : conta.servico.acesso == .app ? "Abrir o Cursor" : "Entrar no \(conta.servico.nome)")
+                            .frame(maxWidth: .infinity)
+                    }
                         .buttonStyle(.borderedProminent).tint(cor).controlSize(.large)
                 }
             }
@@ -404,17 +428,25 @@ struct Cartao: View {
             if conta.servico == .claude && conta.extra && !conta.ativa {
                 Button("Usar esta conta em todos os Terminais…") { trocando = true }
             }
-            Button("Abrir o \(conta.servico.ferramenta) nesta conta") { abrirFerramenta(conta) }
-            Divider()
-            Button(conta.extra ? "Entrar de novo" : "Entrar") { loja.entrar(conta) }
-                .disabled(!conta.extra && estado?.precisaEntrar != true)
+            if conta.servico.acesso == .pasta {
+                Button("Abrir o \(conta.servico.ferramenta) nesta conta") { abrirFerramenta(conta) }
+                Divider()
+            }
+            switch conta.servico.acesso {
+            case .pasta:
+                Button(conta.extra ? "Entrar de novo" : "Entrar") { loja.entrar(conta) }
+                    .disabled(!conta.extra && estado?.precisaEntrar != true)
+            case .github: Button("Entrar de novo no GitHub") { loja.entrar(conta) }
+            case .chave: Button("Trocar a chave…") { loja.entrar(conta) }
+            case .app: Button("Abrir o Cursor") { loja.entrar(conta) }
+            }
             if let email = estado?.email {
                 Button("Copiar e-mail") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(email, forType: .string)
                 }
             }
-            if conta.extra {
+            if conta.removivel {
                 Divider()
                 Button("Remover…", role: .destructive) { confirmando = true }
             }
@@ -527,10 +559,16 @@ struct MiniJanela: View {
 
 /// Abre o Terminal com o Claude Code / Codex já na pasta da conta.
 func abrirFerramenta(_ c: Conta, comando: String? = nil) {
-    let exe = c.servico == .claude ? CLAUDE : (CODEX ?? "codex")
+    let exe: String? = switch c.servico {
+    case .claude: CLAUDE
+    case .chatgpt: CODEX
+    case .gemini: GEMINI
+    default: nil
+    }
+    let instalar = c.servico == .gemini ? "npm install -g @google/gemini-cli" : c.servico == .chatgpt ? "npm install -g @openai/codex" : ""
     let env = c.ambiente.map { "export \($0.key)='\($0.value)'\n" }.joined()
     let arq = NSTemporaryDirectory() + "abrir-\(c.servico.rawValue)-\(c.chave).command"
-    let script = "#!/bin/zsh\nexport PATH='\(PATH_ENV)':$PATH\n\(env)cd ~\necho '\(c.servico.ferramenta) · conta \(c.nome.replacingOccurrences(of: "'", with: ""))'\nexec '\(exe)'\(comando.map { " '\($0)'" } ?? "")\n"
+    let script = "#!/bin/zsh\nexport PATH='\(PATH_ENV)':$PATH\n\(env)cd ~\necho '\(c.servico.ferramenta) · conta \(c.nome.replacingOccurrences(of: "'", with: ""))'\n\(exe.map { "exec '\($0)'" + (comando.map { " '\($0)'" } ?? "") } ?? "echo 'Não achei o \(c.servico.ferramenta) neste Mac. Para instalar: \(instalar)'")\n"
     FileManager.default.createFile(atPath: arq, contents: Data(script.utf8), attributes: [.posixPermissions: 0o700])
     NSWorkspace.shared.open([URL(fileURLWithPath: arq)], withApplicationAt: URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app"),
                             configuration: NSWorkspace.OpenConfiguration())
@@ -558,8 +596,23 @@ struct Avatar: View {
 struct Simbolo: View {
     let servico: Servico
     var tamanho: CGFloat = 32
+    static func icone(_ s: Servico) -> String {
+        switch s {
+        case .claude: "asterisk"
+        case .chatgpt: "circle.hexagongrid.fill"
+        case .gemini: "sparkles"
+        case .copilot: "chevron.left.forwardslash.chevron.right"
+        case .cursor: "cursorarrow"
+        case .zai: "bolt.fill"
+        case .kimi: "moon.stars.fill"
+        case .minimax: "waveform"
+        case .openrouter: "arrow.triangle.branch"
+        case .amp: "bolt.horizontal.fill"
+        case .factory: "gearshape.2.fill"
+        }
+    }
     var body: some View {
-        Image(systemName: servico == .claude ? "asterisk" : "circle.hexagongrid.fill")
+        Image(systemName: Simbolo.icone(servico))
             .font(.system(size: tamanho * 0.45, weight: .bold)).foregroundStyle(.white)
             .frame(width: tamanho, height: tamanho)
             .background(Cor.de(servico).gradient, in: RoundedRectangle(cornerRadius: tamanho * 0.3, style: .continuous))
@@ -603,35 +656,162 @@ struct NovaConta: View {
     @Environment(\.dismiss) private var fechar
     @State var servico: Servico
     @State private var nome = ""
+    @State private var chaveAPI = ""
+    @State private var mostrarChave = false
+    @State private var contasGH: [(login: String, ativa: Bool)] = []
+    @State private var escolhidaGH = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
                 Simbolo(servico: servico, tamanho: 36)
                 Text("Nova conta").font(.title3.bold())
+                Spacer()
+                Picker("", selection: $servico) {
+                    ForEach([Servico.claude, .chatgpt]) { Label($0.nome, systemImage: Simbolo.icone($0)).tag($0) }
+                    Divider()
+                    ForEach(Servico.allCases.filter { !$0.sempreVisivel }) { Label($0.nome, systemImage: Simbolo.icone($0)).tag($0) }
+                }
+                .labelsHidden().fixedSize()
             }
-            Picker("", selection: $servico) {
-                ForEach(Servico.allCases) { Text($0.nome).tag($0) }
+            switch servico.acesso {
+            case .pasta: pasta
+            case .github: github
+            case .app: app
+            case .chave: chave
             }
-            .pickerStyle(.segmented).labelsHidden()
-            TextField("Nome (ex.: Pessoal, Reserva)", text: $nome).textFieldStyle(.roundedBorder).onSubmit(criar)
-            Text("Vai abrir o navegador no login do \(servico.nome). Se ele já estiver logado em outra conta, saia antes ou use uma janela anônima.")
+        }
+        .padding(22).frame(width: 440)
+        .task(id: servico) {
+            if servico == .copilot {
+                let ja = Set(loja.contas(de: .copilot).map(\.chave))
+                contasGH = await contasGitHub().filter { !ja.contains($0.login) }
+                escolhidaGH = contasGH.first?.login ?? ""
+            }
+        }
+    }
+
+    private var campoNome: some View {
+        TextField("Nome (ex.: Pessoal, Trabalho)", text: $nome).textFieldStyle(.roundedBorder)
+    }
+
+    private func botoes(_ titulo: String, ok: Bool, _ acao: @escaping () -> Void) -> some View {
+        HStack {
+            Spacer()
+            Button("Cancelar") { fechar() }.keyboardShortcut(.cancelAction)
+            Button(titulo) { acao() }.keyboardShortcut(.defaultAction).tint(Cor.de(servico)).disabled(!ok)
+        }
+    }
+
+    private var nomeOK: Bool { !nome.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    @ViewBuilder private var pasta: some View {
+        campoNome.onSubmit { if nomeOK { criarPasta() } }
+        Text(servico == .gemini
+             ? (GEMINI == nil ? "O Gemini CLI não está instalado. Instale com: npm install -g @google/gemini-cli" :
+                "Vai abrir o Terminal com o Gemini CLI desta conta; ele abre o navegador para você entrar com a conta Google. Depois feche o Terminal: o app percebe o login sozinho.")
+             : "Vai abrir o navegador no login do \(servico.nome). Se ele já estiver logado em outra conta, saia antes ou use uma janela anônima.")
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        botoes("Entrar", ok: nomeOK && (servico != .gemini || GEMINI != nil), criarPasta)
+    }
+
+    private func criarPasta() {
+        fechar()
+        loja.adicionar(nome: nome.trimmingCharacters(in: .whitespaces), servico: servico)
+    }
+
+    @ViewBuilder private var github: some View {
+        if GH == nil {
+            Text("O GitHub CLI (gh) não está instalado. Instale com: brew install gh").font(.callout).foregroundStyle(.secondary)
+            botoes("Adicionar", ok: false) {}
+        } else {
+            if !contasGH.isEmpty {
+                Picker("Conta do GitHub", selection: $escolhidaGH) {
+                    ForEach(contasGH, id: \.login) { Text("@" + $0.login + ($0.ativa ? "  (ativa no gh)" : "")).tag($0.login) }
+                }
+                campoNome
+                botoes("Adicionar", ok: !escolhidaGH.isEmpty) {
+                    fechar()
+                    loja.adicionarCopilot(login: escolhidaGH, nome: nome.trimmingCharacters(in: .whitespaces))
+                }
+                Divider()
+            }
+            Text("Outra conta do GitHub? O app abre a página de login do GitHub com o código já copiado. O gh continua usando a conta que você já usava.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                if contasGH.isEmpty { campoNome }
+                Spacer()
+                if contasGH.isEmpty { Button("Cancelar") { fechar() }.keyboardShortcut(.cancelAction) }
+                Button("Entrar com outra conta") {
+                    fechar()
+                    loja.entrarGitHub(nome: nome.trimmingCharacters(in: .whitespaces))
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var app: some View {
+        let instalado = FileManager.default.fileExists(atPath: CURSOR_DB)
+        Text(instalado ? "Lê o uso do mês da conta que está logada no Cursor deste Mac. Para ver outra conta, troque a conta dentro do Cursor."
+                       : "Não achei o Cursor neste Mac (ou ele ainda não tem login). Abra o Cursor, entre na conta e tente de novo.")
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        botoes("Adicionar", ok: instalado && loja.contas(de: .cursor).isEmpty) {
+            fechar()
+            loja.adicionarCursor()
+        }
+    }
+
+    @ViewBuilder private var chave: some View {
+        campoNome
+        CampoChave(chave: $chaveAPI, mostrar: $mostrarChave)
+        Text(ondeCriarChave(servico) + " A chave fica nas Chaves do Mac e só vai para \(servico.nome).")
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        botoes("Adicionar", ok: nomeOK && !chaveAPI.trimmingCharacters(in: .whitespaces).isEmpty) {
+            fechar()
+            loja.adicionarChave(servico: servico, nome: nome.trimmingCharacters(in: .whitespaces), chaveAPI: chaveAPI)
+        }
+    }
+}
+
+/// Campo de chave com olho para mostrar/esconder.
+struct CampoChave: View {
+    @Binding var chave: String
+    @Binding var mostrar: Bool
+    var body: some View {
+        HStack(spacing: 6) {
+            Group {
+                if mostrar { TextField("Chave de API", text: $chave) } else { SecureField("Chave de API", text: $chave) }
+            }
+            .textFieldStyle(.roundedBorder).font(.system(.body, design: .monospaced))
+            Button { mostrar.toggle() } label: { Image(systemName: mostrar ? "eye.slash" : "eye") }
+                .buttonStyle(.borderless).help(mostrar ? "Esconder" : "Mostrar")
+        }
+    }
+}
+
+/// Trocar a chave de uma conta de chave de API.
+struct TrocarChave: View {
+    @EnvironmentObject var loja: Loja
+    @Environment(\.dismiss) private var fechar
+    let conta: Conta
+    @State private var chaveAPI = ""
+    @State private var mostrar = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                Simbolo(servico: conta.servico, tamanho: 36)
+                Text("\(conta.servico.nome) · \(conta.nome)").font(.title3.bold())
+            }
+            CampoChave(chave: $chaveAPI, mostrar: $mostrar)
+            Text(ondeCriarChave(conta.servico)).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
                 Button("Cancelar") { fechar() }.keyboardShortcut(.cancelAction)
-                Button("Entrar", action: criar).keyboardShortcut(.defaultAction).tint(Cor.de(servico))
-                    .disabled(nome.trimmingCharacters(in: .whitespaces).isEmpty)
+                Button("Salvar") { loja.trocarChave(conta, para: chaveAPI); fechar() }
+                    .keyboardShortcut(.defaultAction).disabled(chaveAPI.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
-        .padding(22).frame(width: 420)
-    }
-
-    private func criar() {
-        let n = nome.trimmingCharacters(in: .whitespaces)
-        guard !n.isEmpty else { return }
-        fechar()
-        loja.adicionar(nome: n, servico: servico)
+        .padding(22).frame(width: 440)
     }
 }
 
@@ -658,6 +838,17 @@ struct TelaLogin: View {
                 }
             }
             if !login.acabou {
+                if let codigo = login.codigo {
+                    HStack {
+                        Text(codigo).font(.system(size: 26, weight: .bold, design: .monospaced)).textSelection(.enabled)
+                        Spacer()
+                        Button("Copiar") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(codigo, forType: .string)
+                        }
+                    }
+                    .padding(12).background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+                }
                 if let url = login.url {
                     Link("O navegador não abriu? Abrir o login", destination: url).font(.callout)
                 }
@@ -694,7 +885,7 @@ struct MenuRapido: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { ctx in
             VStack(alignment: .leading, spacing: 14) {
-                ForEach(Servico.allCases) { s in
+                ForEach(loja.servicosVisiveis) { s in
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 8) {
                             Simbolo(servico: s, tamanho: 20)

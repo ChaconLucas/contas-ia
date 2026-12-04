@@ -4,5 +4,5 @@ import PackageDescription
 let package = Package(
     name: "ContasIA",
     platforms: [.macOS(.v14)],
-    targets: [.executableTarget(name: "ContasIA", path: "Sources")]
+    targets: [.executableTarget(name: "ContasIA", path: "Sources", linkerSettings: [.linkedLibrary("sqlite3")])]
 )
